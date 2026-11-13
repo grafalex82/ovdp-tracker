@@ -51,6 +51,118 @@ def rows(html):
     return [row.split("</tr>", 1)[0] for row in html.split('<tr data-lot-id="')[1:]]
 
 
+def tables(html):
+    return re.findall(r"<table\b[^>]*>.*?</table>", html, re.DOTALL)
+
+
+def cells(markup, tag):
+    return [
+        (dict(re.findall(r'([\w-]+)="([^"]*)"', attributes)), content.strip())
+        for attributes, content in re.findall(fr"<{tag}\b([^>]*)>(.*?)</{tag}>", markup, re.DOTALL)
+    ]
+
+
+def test_sortable_markup_is_limited_to_upcoming_payments(app, database, payment_data, local_today):
+    # Populate all three event groups while retaining the independent monthly totals table.
+    lot, _, past, _, _, _, _ = payment_data
+    confirm_payment(database, lot["id"], past["id"], {"actual_date": "2026-07-01", "amount": "795"}, TODAY)
+    with app.test_client() as client:
+        response = client.get("/payments")
+    page_tables = tables(response.get_data(as_text=True))
+    assert response.status_code == 200 and len(page_tables) == 4
+    monthly, overdue, upcoming, history = page_tables
+    assert "Месячные итоги · UAH" in monthly
+    assert all('class="payments-table"' in table for table in (overdue, upcoming, history))
+    assert all("data-sort-" not in table for table in (monthly, overdue, history))
+    assert all(rows(table) for table in (overdue, upcoming, history))
+    assert 'id="upcoming-payments-table"' in upcoming
+    assert 'data-sort-table="upcoming-payments"' in upcoming
+    assert 'data-sort-default-column="planned-date"' in upcoming
+    assert 'data-sort-default-direction="asc"' in upcoming
+
+    # Declare exactly seven sortable columns and leave the two actual-payment columns unmarked.
+    headers = cells(upcoming, "th")
+    assert [(attrs.get("data-sort-column"), attrs.get("data-sort-type"), text) for attrs, text in headers] == [
+        ("isin", "identifier", "Облигация"), ("purchase", "integer", "Покупка"), ("bank", "text", "Банк"),
+        ("kind", "text", "Тип"), ("planned-date", "date", "Плановая дата"),
+        ("planned-amount", "decimal", "План, UAH"), (None, None, "Фактическая дата"),
+        (None, None, "Факт, UAH"), ("status", "text", "Статус"),
+    ]
+    assert all(attrs["scope"] == "col" and "<button" not in text for attrs, text in headers)
+    assert all("data-sort-" not in str(attrs) for attrs, _ in headers[6:8])
+    assert all("data-sort-" not in str(attrs) for row in rows(upcoming) for attrs, _ in cells(row, "td")[6:8])
+
+
+def test_upcoming_keys_preserve_purchase_event_pairs_zero_coupons_and_links(app, database, payment_data, local_today):
+    # Capture the source events before visiting a page that must only present their separate purchase rights.
+    lot, neighbor, past, coupon, redemption, zero, _ = payment_data
+    actual = confirm_payment(database, lot["id"], past["id"], {"actual_date": "2026-07-01", "amount": "795"}, TODAY)
+    source = list_payment_events(database, currency="UAH", today=TODAY)["upcoming"]
+    before_lots = database.list_lots()
+    before_schedule = database.list_scheduled_payments()
+    with app.test_client() as client:
+        upcoming = tables(client.get("/payments").get_data(as_text=True))[2]
+    expected_pairs = [
+        (lot["id"], zero["id"]), (neighbor["id"], zero["id"]),
+        (lot["id"], coupon["id"]), (lot["id"], redemption["id"]),
+        (neighbor["id"], coupon["id"]), (neighbor["id"], redemption["id"]),
+    ]
+    pairs = re.findall(r'<tr data-lot-id="(\d+)" data-payment-id="(\d+)">', upcoming)
+    assert [(int(lot_id), int(event_id)) for lot_id, event_id in pairs] == expected_pairs
+    rendered_rows = rows(upcoming)
+    assert len(rendered_rows) == len(source) == 6
+
+    # Match raw keys to source data, excluding localized number formatting and action text.
+    for payment, row in zip(source, rendered_rows):
+        row_cells = cells(row, "td")
+        assert len(row_cells) == 9
+        status = "Нулевой купон — подтверждение не требуется" if payment["status"] == "zero" else "Не подтверждено"
+        assert [attrs.get("data-sort-value") for attrs, _ in row_cells] == [
+            payment["isin"], str(payment["lot_id"]), payment["bank_name"],
+            "Купон" if payment["kind"] == "coupon" else "Погашение", payment["planned_date"],
+            payment["planned_amount"], None, None, status,
+        ]
+        assert row_cells[5][1] == payment["planned_amount"].replace(".", ",")
+        assert row_cells[6][1] == row_cells[7][1] == "—"
+        assert f'href="/issues/{payment["isin"]}"' in row_cells[0][1]
+        assert f'href="/purchases/{payment["lot_id"]}"' in row_cells[1][1]
+        confirmation = f'/purchases/{payment["lot_id"]}/payments/{payment["id"]}/confirm'
+        if payment["status"] == "zero":
+            assert row_cells[5][0]["data-sort-value"] == "0.00"
+            assert "<a " not in row_cells[8][1]
+        else:
+            assert f'href="{confirmation}"' in row_cells[8][1]
+            assert "Подтвердить выплату" in row_cells[8][1]
+            with app.test_client() as client:
+                assert client.get(confirmation).status_code == 200
+
+    # Reading the rows and confirmation forms must preserve all plans and existing receipts.
+    assert database.list_lots() == before_lots
+    assert database.list_scheduled_payments() == before_schedule
+    assert database.list_actual_payments() == [actual]
+
+
+@pytest.mark.parametrize("path, enabled", [
+    ("/", True), ("/history", True), ("/payments", True), ("/statistics", False), ("purchase", False),
+])
+def test_shared_sort_script_is_deferred_on_portfolio_and_payments_only(app, lot, local_today, path, enabled):
+    # Open the list pages and unrelated pages directly, using only the temporary test database.
+    path = f'/purchases/{lot["id"]}' if path == "purchase" else path
+    with app.test_client() as client:
+        response = client.get(path)
+        html = response.get_data(as_text=True)
+        asset = client.get("/static/table-sort.js")
+
+    # Serve one local shared script with deferred loading and retain the portfolio filter script.
+    assert response.status_code == asset.status_code == 200
+    scripts = [tag for tag in re.findall(r"<script\b[^>]*>", html) if 'src="/static/table-sort.js"' in tag]
+    assert len(scripts) == int(enabled)
+    if enabled:
+        assert re.search(r"\bdefer(?:\s|>)", scripts[0])
+    if path in ("/", "/history"):
+        assert '<script src="/static/portfolio.js" defer></script>' in html
+
+
 def test_list_retains_distinct_pairs_and_actual_date_filter(database, payment_data):
     # A receipt in July replaces only the first purchase's June expectation.
     lot, neighbor, past, coupon, redemption, zero, before = payment_data
@@ -169,12 +281,21 @@ def test_invalid_range_does_not_evaluate_payments(app, local_today, monkeypatch,
     assert "Ближайшие выплаты</h2>" not in html and 'aria-invalid="true"' in html
 
 
-def test_empty_result_and_filter_values(app, payment_data, local_today):
+@pytest.mark.parametrize("currency, day", [("EUR", "2026-07-01"), ("UAH", "2028-07-01")])
+def test_empty_result_and_filter_values(app, payment_data, local_today, currency, day):
     # An empty currency or date range keeps the selected values and shows an empty state in each section.
     with app.test_client() as client:
-        response = client.get("/payments?currency=EUR&start=2026-07-01&end=2026-07-01")
+        response = client.get(f"/payments?currency={currency}&start={day}&end={day}")
     page = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert 'value="EUR" selected' in page and page.count('value="2026-07-01"') == 2
+    assert f'value="{currency}" selected' in page and page.count(f'value="{day}"') == 2
     assert page.count("Выплат за выбранный период нет.") == 3
     assert not rows(page)
+
+    # Keep the upcoming table's sort metadata without treating the nine-column empty state as a data row.
+    monthly, overdue, upcoming, history = tables(page)
+    assert all("data-sort-" not in table for table in (monthly, overdue, history))
+    assert 'data-sort-table="upcoming-payments"' in upcoming
+    assert upcoming.count("data-sort-column=") == 7
+    assert "data-sort-value=" not in upcoming
+    assert '<tr><td colspan="9">Выплат за выбранный период нет.</td></tr>' in upcoming
