@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import localcontext
+import re
 
 import pytest
 
@@ -95,8 +96,8 @@ def test_shared_dates_count_once_while_confirmations_preserve_calendar_totals(
     with app.test_client() as client:
         home = client.get("/").get_data(as_text=True)
         details = client.get(f'/issues/{first["isin"]}').get_data(as_text=True)
-    assert '<th scope="col">Осталось купонов</th>' in home
-    assert f"<td>{count}</td>" in home
+    assert re.search(r'<th\b[^>]*scope="col"[^>]*>Осталось купонов</th>', home)
+    assert re.search(fr"<td\b[^>]*>{count}</td>", home)
     assert f"<dd>{count}</dd>" in details
     row = calendar_row(details, events[2]["id"])
     assert row.count("<td") == 6

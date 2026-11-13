@@ -3,6 +3,7 @@
 import json
 from datetime import date
 from html import unescape
+import re
 
 import pytest
 
@@ -137,7 +138,7 @@ def test_two_purchases_share_issue_but_keep_independent_fields(app, database, sa
 
     # Sum 7 + 5 into one row and move independent purchase fields to the position details.
     assert home.count(f'data-isin="{first["isin"]}"') == 1
-    assert "<td>12</td>" in home
+    assert re.search(r"<td\b[^>]*>12</td>", home)
     assert "80,00" in home
     assert "Дата покупки" not in home
     assert "Банк А" not in home and "Банк Б" not in home
@@ -196,9 +197,8 @@ def test_portfolio_columns_show_the_saved_nominal_yield(app, database, issue_dat
     # Present the requested columns and explain which yield the rate represents.
     with app.test_client() as client:
         html = client.get("/").get_data(as_text=True)
-    assert '<th scope="col">Количество</th>' in html
-    assert '<th scope="col">Купон</th>' in html
-    assert '<th scope="col">Доходность</th>' in html
+    for label in ("Количество", "Купон", "Доходность"):
+        assert re.search(fr'<th\b[^>]*scope="col"[^>]*>{label}</th>', html)
     assert "Осталось, шт." not in html and "Ближайший купон" not in html
     assert "доходность — номинальная" in html
     assert displayed in html
@@ -339,7 +339,7 @@ def test_last_closed_purchase_moves_whole_position_to_currency_history(app, data
         details = client.get(f'/issues/{issue["isin"]}').get_data(as_text=True)
     assert f'data-isin="{issue["isin"]}"' not in home
     assert history.count(f'data-isin="{issue["isin"]}"') == 1
-    assert "<td>0</td>" in history
+    assert re.search(r"<td\b[^>]*>0</td>", history)
     assert "Нет будущего купона" in history
     assert f'href="/?currency={currency}"' in history
     assert "Закрытая позиция" in details
@@ -366,8 +366,8 @@ def test_next_coupon_uses_today_and_keeps_partly_confirmed_shared_date(app, data
     assert position["next_coupon"]["amount"] == expected_amount
     with app.test_client() as client:
         home = client.get("/").get_data(as_text=True)
-    assert f"<td>{expected_date}</td>" in home
-    assert f"<td>{expected_amount},00</td>" in home
+    assert re.search(fr"<td\b[^>]*>{expected_date}</td>", home)
+    assert re.search(fr"<td\b[^>]*>{expected_amount},00</td>", home)
 
 
 @pytest.mark.parametrize("coupon_date, amount", [(None, None), ("2025-01-01", "80"), ("2027-06-01", "0")])

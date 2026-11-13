@@ -43,34 +43,49 @@
         остатков выбранной валюты. Проданные и погашенные части исключены; это не рыночная стоимость.</p>
       {% endif %}
       <div class="table-scroll" role="region" aria-label="Позиции {{ currency }}" tabindex="0">
-        <table class="positions-table">
+        <table id="portfolio-table" class="positions-table" data-sort-table="portfolio"
+          data-sort-default-column="isin" data-sort-default-direction="asc">
           <caption>{% if history %}Закрытые{% else %}Действующие{% endif %} позиции · {{ currency }}.
             Купон указан на одну облигацию; доходность — номинальная, % годовых.</caption>
           <thead>
-            <tr><th scope="col">ISIN</th><th scope="col">Количество</th>
-              <th scope="col">Купон</th>
-              <th scope="col">Дата купона</th><th scope="col">Осталось купонов</th><th scope="col">Погашение</th>
-              <th scope="col">Доходность</th><th scope="col">Ожидаемая доходность, % годовых</th>
-              {% if not history %}<th scope="col" class="number">Доля в портфеле</th>{% endif %}</tr>
+            <tr>
+              <th scope="col" data-sort-column="isin" data-sort-type="identifier">ISIN</th>
+              <th scope="col" data-sort-column="quantity" data-sort-type="integer">Количество</th>
+              <th scope="col" data-sort-column="coupon" data-sort-type="decimal">Купон</th>
+              <th scope="col" data-sort-column="coupon-date" data-sort-type="date">Дата купона</th>
+              <th scope="col" data-sort-column="remaining-coupons" data-sort-type="integer">Осталось купонов</th>
+              <th scope="col" data-sort-column="maturity-date" data-sort-type="date">Погашение</th>
+              <th scope="col" data-sort-column="nominal-rate" data-sort-type="decimal">Доходность</th>
+              <th scope="col" data-sort-column="xirr" data-sort-type="float">Ожидаемая доходность, % годовых</th>
+              {% if not history %}
+              <th scope="col" class="number" data-sort-column="share" data-sort-type="decimal">Доля в портфеле</th>
+              {% endif %}
+            </tr>
           </thead>
           <tbody>
             {% for position in positions %}
             <tr data-isin="{{ position.isin }}" data-currency="{{ position.currency }}">
-              <td><a href="{{ url_for('purchases.issue_details', isin=position.isin) }}">{{ position.isin }}</a>
+              <td data-sort-value="{{ position.isin }}">
+                <a href="{{ url_for('purchases.issue_details', isin=position.isin) }}">{{ position.isin }}</a>
                 {% if position.has_overdue_payments %}<span class="overdue">Требует подтверждения</span>{% endif %}</td>
-              <td>{{ position.remaining_quantity }}</td>
+              <td data-sort-value="{{ position.remaining_quantity }}">{{ position.remaining_quantity }}</td>
               {% if position.next_coupon %}
-              <td>{{ position.next_coupon.amount|money }}</td>
-              <td>{{ position.next_coupon.planned_date }}</td>
+              <td data-sort-value="{{ position.next_coupon.amount }}">{{ position.next_coupon.amount|money }}</td>
+              <td data-sort-value="{{ position.next_coupon.planned_date }}">{{ position.next_coupon.planned_date }}</td>
               {% else %}
               <td>Нет будущего купона</td><td>—</td>
               {% endif %}
-              <td>{{ position.remaining_coupon_count }}</td>
-              <td>{{ position.maturity_date }}</td>
-              <td>{% if position.nominal_rate %}{{ position.nominal_rate|replace('.', ',') }}%
+              <td data-sort-value="{{ position.remaining_coupon_count }}">{{ position.remaining_coupon_count }}</td>
+              <td data-sort-value="{{ position.maturity_date }}">{{ position.maturity_date }}</td>
+              <td{% if position.nominal_rate %} data-sort-value="{{ position.nominal_rate }}"{% endif %}>
+                {% if position.nominal_rate %}{{ position.nominal_rate|replace('.', ',') }}%
                 {% else %}Не указана{% endif %}</td>
-              <td>{{ rate(position.returns.xirr) }}</td>
-              {% if not history %}<td class="number">{% if position.allocation.share is not none %}
+              <td{% if position.returns.xirr.rate is not none %}
+                data-sort-value="{{ position.returns.xirr.rate }}"{% endif %}>{{ rate(position.returns.xirr) }}</td>
+              {% if not history %}
+              <td class="number"{% if position.allocation.share is not none %}
+                data-sort-value="{{ position.allocation.cost }}"{% endif %}>
+                {% if position.allocation.share is not none %}
                 {{ position.allocation.share|portfolio_share }}{% else %}Не определена: нулевая себестоимость
                 остатков{% endif %}</td>{% endif %}
             </tr>
