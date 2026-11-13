@@ -399,7 +399,7 @@ def _add_months(day: date, months: int) -> date:
 
 
 def maturity_distribution(lots: list[dict], *, today: date) -> list[dict]:
-    """Group described current balances by maturity relative to today using calendar-month boundaries."""
+    """Group current balances by maturity relative to today and include exact shares of their total quantity."""
 
     # Keep overdue balances in the first group and include exactly three years in the fourth group.
     boundaries = [_add_months(today, months) for months in (6, 12, 24)]
@@ -414,8 +414,12 @@ def maturity_distribution(lots: list[dict], *, today: date) -> list[dict]:
             index = 4
         groups[index].append(lot)
 
-    # Return every group, including empty ones, with exact and independently calculated totals.
-    return [summarize_balances(group) for group in groups]
+    # Calculate every group's totals and exact quantity share, including empty groups and empty portfolios.
+    result = [summarize_balances(group) for group in groups]
+    total_quantity = sum(group["quantity"] for group in result)
+    for group in result:
+        group["share"] = Fraction(group["quantity"], total_quantity) if total_quantity else Fraction(0)
+    return result
 
 
 def _combine_purchase_returns(purchases: list[dict], currency: str) -> dict:

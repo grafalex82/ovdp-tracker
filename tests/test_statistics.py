@@ -80,6 +80,9 @@ def test_empty_statistics_and_navigation(app):
         assert client.get("/payments").status_code == 200
     assert "0,00 EUR" in page and "-0,00 EUR" not in page
     assert "нет действующих покупок" in page
+    table = page.split('aria-label="Распределение по срокам погашения"', 1)[1].split("</table>", 1)[0]
+    assert '<th scope="col" class="number">Алокация</th>' in table
+    assert table.count('<td class="number">0,00%</td>') == 5
 
 
 @pytest.mark.parametrize(("period", "expected_coupon"), [

@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import re
 
 import pytest
@@ -80,6 +81,9 @@ def test_maturity_boundaries_keep_overdue_and_today_in_first_group(database, ban
                                                 Decimal("2850.03"), Decimal("950.01")]
     assert [group["nominal"] for group in groups] == [Decimal("3000.00"), Decimal("2000.00"), Decimal("2000.00"),
                                                    Decimal("3000.00"), Decimal("1000.00")]
+    assert [group["share"] for group in groups] == [Fraction(3, 11), Fraction(2, 11), Fraction(2, 11),
+                                                 Fraction(3, 11), Fraction(1, 11)]
+    assert sum(group["share"] for group in groups) == 1
 
 
 def test_month_end_clamping_and_table_rows(app, database, bank, monkeypatch):
@@ -91,10 +95,12 @@ def test_month_end_clamping_and_table_rows(app, database, bank, monkeypatch):
             return cls(2023, 8, 31)
 
     monkeypatch.setattr("ovdp_tracker.web.date", LocalDate)
-    for index, maturity in enumerate(("2023-08-30", "2024-02-28", "2024-02-29")):
+    for index, (maturity, price, quantity) in enumerate([
+        ("2023-08-30", "950", 1), ("2024-02-28", "1000", 3), ("2024-02-29", "1200", 2),
+    ]):
         issue = database.add_issue(isin=f"UA{index:010d}", nominal="1000", currency="UAH", maturity_date=maturity)
         database.add_lot(issue_id=issue["id"], bank_id=bank["id"], purchase_date="2023-01-01",
-                         purchase_price="950", quantity=1)
+                         purchase_price=price, quantity=quantity)
         database.add_scheduled_payment(issue_id=issue["id"], kind="redemption", planned_date=maturity, amount="1000")
 
     # Verify the displayed categories and the leap-year boundary through the statistics page.
@@ -103,4 +109,6 @@ def test_month_end_clamping_and_table_rows(app, database, bank, monkeypatch):
     table = html.split('aria-label="Распределение по срокам погашения"', 1)[1].split("</table>", 1)[0]
     rows = re.findall(r"<tr><th scope=\"row\">(.*?)</th>(.*?)</tr>", table, re.DOTALL)
     assert [label for label, _ in rows] == ["0-6 месяцев", "6-12 месяцев", "1-2 года", "2-3 года", "больше 3 лет"]
-    assert [re.search(r'<td class="number">(\d+)</td>', row).group(1) for _, row in rows] == ["2", "1", "0", "0", "0"]
+    assert [re.search(r'<td class="number">(\d+)</td>', row).group(1) for _, row in rows] == ["4", "2", "0", "0", "0"]
+    assert '<th scope="col" class="number">Алокация</th>' in table
+    assert re.findall(r'<td class="number">([\d,]+%)</td>', table) == ["66,67%", "33,33%", "0,00%", "0,00%", "0,00%"]
