@@ -1,6 +1,37 @@
 "use strict";
 
 const tableSortCollator = new Intl.Collator("ru", { sensitivity: "base" });
+const tableSortColumns = {
+  portfolio: ["isin", "quantity", "coupon", "coupon-date", "remaining-coupons", "maturity-date", "nominal-rate", "xirr",
+    "share"],
+  "upcoming-payments": ["isin", "purchase", "bank", "kind", "planned-date", "planned-amount", "status"],
+};
+
+
+// Read a validated preference, retaining known columns even when the current view cannot display them.
+function readTableSortPreference(tableName) {
+  try {
+    const columns = tableSortColumns[tableName];
+    if (!Array.isArray(columns)) return null;
+    const preference = JSON.parse(localStorage.getItem(`ovdp-tracker:table-sort:v1:${tableName}`));
+    if (!preference || typeof preference !== "object" || Object.keys(preference).length !== 2) return null;
+    if (!columns.includes(preference.column) || !["asc", "desc"].includes(preference.direction)) return null;
+    return { column: preference.column, direction: preference.direction };
+  } catch {
+    // Blocked storage or malformed JSON must leave the table usable in its configured default order.
+    return null;
+  }
+}
+
+
+// Persist an explicit heading choice without letting unavailable or full storage interrupt sorting.
+function writeTableSortPreference(tableName, column, direction) {
+  try {
+    localStorage.setItem(`ovdp-tracker:table-sort:v1:${tableName}`, JSON.stringify({ column, direction }));
+  } catch {
+    // Keep the in-page choice active when the browser refuses to save it.
+  }
+}
 
 
 // Normalize exact decimal keys, including exponent notation, without converting their digits to Number.
@@ -102,7 +133,7 @@ function createTableSorter(table) {
 
 // Enhance one server-rendered table with native heading buttons and a single active sort indicator.
 function initializeSortableTable(table) {
-  // Capture the server order once and start with the table's configured column and direction.
+  // Capture the server order once and keep the table's configured defaults for unavailable preferences.
   const sortRows = createTableSorter(table);
   const headers = Array.from(table.querySelectorAll("thead th[data-sort-column]"));
   let activeColumn = table.dataset.sortDefaultColumn;
@@ -125,6 +156,17 @@ function initializeSortableTable(table) {
     }
   }
 
+
+  // Restore only a currently available column without rewriting a valid preference for another view.
+  function restoreSort() {
+    const preference = readTableSortPreference(table.dataset.sortTable);
+    const applicable = preference && headers.some(header => header.dataset.sortColumn === preference.column);
+    applySort(
+      applicable ? preference.column : table.dataset.sortDefaultColumn,
+      applicable ? preference.direction : table.dataset.sortDefaultDirection,
+    );
+  }
+
   // Add controls only when JavaScript runs, preserving the original label and native Enter/Space activation.
   for (const header of headers) {
     const button = document.createElement("button");
@@ -141,13 +183,17 @@ function initializeSortableTable(table) {
       const column = header.dataset.sortColumn;
       const direction = column === activeColumn && activeDirection === "asc" ? "desc" : "asc";
       applySort(column, direction);
+      writeTableSortPreference(table.dataset.sortTable, column, direction);
     });
     header.classList.add("table-sort-header");
     header.append(button);
   }
 
-  // Show the default ordering and its accessible indicator even when the table has no data rows.
-  applySort(activeColumn, activeDirection);
+  // Restore preferences on entry and after Back/Forward revives an older document from the browser's cache.
+  restoreSort();
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) restoreSort();
+  });
 }
 
 
