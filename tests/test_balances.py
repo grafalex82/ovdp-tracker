@@ -59,23 +59,27 @@ def test_balances_aggregate_remaining_purchases_and_exclude_closed_parts(app, da
     assert "100000,00 USD" in dollar and "8650,02 UAH" not in dollar
 
 
-def test_maturity_boundaries_and_overdue_group_include_today(database, bank, fixed_today):
-    # Place one remaining bond immediately before and on each calendar-month boundary.
-    dates = ["2024-01-30", "2024-01-31", "2024-04-29", "2024-04-30", "2024-07-30", "2024-07-31",
-             "2025-01-30", "2025-01-31"]
+def test_maturity_boundaries_keep_overdue_and_today_in_first_group(database, bank, fixed_today):
+    # Cover overdue balances, today and both sides of every calendar-month boundary.
+    dates = [("2024-01-30", 0), ("2024-01-31", 0), ("2024-07-30", 0), ("2024-07-31", 1),
+             ("2025-01-30", 1), ("2025-01-31", 2), ("2026-01-30", 2), ("2026-01-31", 3),
+             ("2027-01-30", 3), ("2027-01-31", 3), ("2027-02-01", 4)]
     lots = []
-    for index, maturity in enumerate(dates):
+    for index, (maturity, group_index) in enumerate(dates):
         issue = database.add_issue(isin=f"UA{index:010d}", nominal="1000", currency="UAH", maturity_date=maturity)
         lot = database.add_lot(issue_id=issue["id"], bank_id=bank["id"], purchase_date="2023-01-01",
                                purchase_price="950.01", quantity=1)
         database.add_scheduled_payment(issue_id=issue["id"], kind="redemption", planned_date=maturity, amount="1000")
         lots.append(get_lot_details(database, lot["id"], today=fixed_today))
+        assert maturity_distribution([lots[-1]], today=fixed_today)[group_index]["quantity"] == 1
+
+    # Preserve all remaining quantities and exact valuations across the five groups.
     groups = maturity_distribution(lots, today=fixed_today)
-    assert [group["quantity"] for group in groups] == [1, 2, 2, 2, 1]
-    assert [group["cost"] for group in groups] == [Decimal("950.01"), Decimal("1900.02"), Decimal("1900.02"),
-                                                   Decimal("1900.02"), Decimal("950.01")]
-    assert [group["nominal"] for group in groups] == [Decimal("1000.00"), Decimal("2000.00"), Decimal("2000.00"),
-                                                      Decimal("2000.00"), Decimal("1000.00")]
+    assert [group["quantity"] for group in groups] == [3, 2, 2, 3, 1]
+    assert [group["cost"] for group in groups] == [Decimal("2850.03"), Decimal("1900.02"), Decimal("1900.02"),
+                                                Decimal("2850.03"), Decimal("950.01")]
+    assert [group["nominal"] for group in groups] == [Decimal("3000.00"), Decimal("2000.00"), Decimal("2000.00"),
+                                                   Decimal("3000.00"), Decimal("1000.00")]
 
 
 def test_month_end_clamping_and_table_rows(app, database, bank, monkeypatch):
@@ -92,9 +96,11 @@ def test_month_end_clamping_and_table_rows(app, database, bank, monkeypatch):
         database.add_lot(issue_id=issue["id"], bank_id=bank["id"], purchase_date="2023-01-01",
                          purchase_price="950", quantity=1)
         database.add_scheduled_payment(issue_id=issue["id"], kind="redemption", planned_date=maturity, amount="1000")
+
+    # Verify the displayed categories and the leap-year boundary through the statistics page.
     with app.test_client() as client:
         html = client.get("/statistics?period=all").get_data(as_text=True)
     table = html.split('aria-label="Распределение по срокам погашения"', 1)[1].split("</table>", 1)[0]
     rows = re.findall(r"<tr><th scope=\"row\">(.*?)</th>(.*?)</tr>", table, re.DOTALL)
-    assert len(rows) == 5
-    assert [re.search(r'<td class="number">(\d+)</td>', row).group(1) for _, row in rows] == ["1", "0", "1", "1", "0"]
+    assert [label for label, _ in rows] == ["0-6 месяцев", "6-12 месяцев", "1-2 года", "2-3 года", "больше 3 лет"]
+    assert [re.search(r'<td class="number">(\d+)</td>', row).group(1) for _, row in rows] == ["2", "1", "0", "0", "0"]

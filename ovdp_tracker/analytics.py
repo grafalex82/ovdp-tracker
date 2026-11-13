@@ -401,14 +401,17 @@ def _add_months(day: date, months: int) -> date:
 def maturity_distribution(lots: list[dict], *, today: date) -> list[dict]:
     """Group described current balances by maturity relative to today using calendar-month boundaries."""
 
-    # Set exclusive upper bounds so each boundary belongs to the next group.
-    boundaries = [today, _add_months(today, 3), _add_months(today, 6), _add_months(today, 12)]
+    # Keep overdue balances in the first group and include exactly three years in the fourth group.
+    boundaries = [_add_months(today, months) for months in (6, 12, 24)]
+    three_years = _add_months(today, 36)
     groups = [[] for _ in range(5)]
     for lot in lots:
         if not lot["remaining_quantity"]:
             continue
         maturity = date.fromisoformat(lot["maturity_date"])
-        index = next((index for index, boundary in enumerate(boundaries) if maturity < boundary), 4)
+        index = next((index for index, boundary in enumerate(boundaries) if maturity < boundary), 3)
+        if maturity > three_years:
+            index = 4
         groups[index].append(lot)
 
     # Return every group, including empty ones, with exact and independently calculated totals.
