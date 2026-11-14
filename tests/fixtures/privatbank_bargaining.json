@@ -1,0 +1,54 @@
+{
+  "status": "success",
+  "data": [
+    {
+      "isin": "UA4000238976", "maturity": "24.03.2027", "quotationDate": "16.11.2026", "currency": "UAH",
+      "sellPrice": 1031.38, "sellYield": 13.0, "yieldType": "SIM", "buyPrice": 1023.66, "buyYield": 15.25,
+      "coupons": [
+        {"type": "Купон", "value": 78.4, "paymentDate": "24.03.2027"},
+        {"type": "Погашення", "value": 1.0E+3, "paymentDate": "24.03.2027"}
+      ],
+      "commissions": [{"type": "SERVICE", "value": 0.0, "ccy": "UAH"}]
+    },
+    {
+      "isin": "UA4000237424", "maturity": "23.06.2027", "quotationDate": "16.11.2026", "currency": "UAH",
+      "sellPrice": 1081.69, "sellYield": 15.15, "yieldType": "YTM", "buyPrice": 1078.54, "buyYield": 15.75,
+      "coupons": [
+        {"type": "Купон", "value": 85.5, "paymentDate": "23.12.2026"},
+        {"type": "Погашення", "value": 1.0E+3, "paymentDate": "23.06.2027"},
+        {"type": "Купон", "value": 85.5, "paymentDate": "23.06.2027"}
+      ],
+      "commissions": [{"type": "SERVICE", "value": 0.0, "ccy": "UAH"}]
+    },
+    {
+      "isin": "UA4000239032", "maturity": "30.03.2028", "quotationDate": "16.11.2026", "currency": "USD",
+      "sellPrice": 1008.05, "sellYield": 2.85, "yieldType": "YTM", "buyPrice": 993.07, "buyYield": 4.0,
+      "coupons": [
+        {"type": "Погашення", "value": 1.0E+3, "paymentDate": "30.03.2028"},
+        {"type": "Купон", "value": 15.65, "paymentDate": "30.09.2027"},
+        {"type": "Купон", "value": 15.65, "paymentDate": "01.04.2027"},
+        {"type": "Купон", "value": 15.65, "paymentDate": "30.03.2028"}
+      ],
+      "commissions": [{"type": "SERVICE", "value": 0.0, "ccy": "UAH"}]
+    },
+    {
+      "isin": "UA4000238364", "maturity": "06.05.2027", "quotationDate": "16.11.2026", "currency": "EUR",
+      "sellPrice": 1006.3, "sellYield": 2.1, "yieldType": "SIM", "buyPrice": 1000.96, "buyYield": 3.25,
+      "coupons": [
+        {"type": "Погашення", "value": 1.0E+3, "paymentDate": "06.05.2027"},
+        {"type": "Купон", "value": 16.2, "paymentDate": "06.05.2027"}
+      ],
+      "commissions": [{"type": "SERVICE", "value": 0.0, "ccy": "UAH"}]
+    },
+    {
+      "isin": "UA4000231195", "maturity": "25.08.2027", "quotationDate": "16.11.2026", "currency": "UAH",
+      "sellPrice": null, "sellYield": null, "yieldType": "YTM", "buyPrice": 1055.36, "buyYield": 15.75,
+      "coupons": [
+        {"type": "Купон", "value": 87.5, "paymentDate": "24.02.2027"},
+        {"type": "Погашення", "value": 1.0E+3, "paymentDate": "25.08.2027"},
+        {"type": "Купон", "value": 87.5, "paymentDate": "25.08.2027"}
+      ],
+      "commissions": [{"type": "SERVICE", "value": 0.0, "ccy": "UAH"}]
+    }
+  ]
+}

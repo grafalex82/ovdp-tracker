@@ -1,5 +1,6 @@
 """Fetch the NBU securities directory and parse complete domestic bond data."""
 
+from collections.abc import Iterable
 from decimal import Decimal
 from http.client import HTTPException
 import json
@@ -44,7 +45,7 @@ def parse_bond_data(record: dict) -> dict:
     Parsing proceeds as follows:
     1. Map required source fields to application fields, such as cpcode to isin,
        val_code to currency, razm_date to issue_date and pgs_date to maturity_date.
-       Reject missing or empty metadata. ISIN lookup and DCP filtering happen in lookup().
+       Reject missing or empty metadata. ISIN lookup and DCP filtering happen in the client.
     2. Map each payment to kind, planned_date and amount. Type "1" means coupon; "2" and
        "3" mean regular or early redemption. Keep unknown type codes as kind values so
        subsequent processing can decide whether to support them.
@@ -90,8 +91,30 @@ def parse_bond_data(record: dict) -> dict:
         raise NbuError(f"NBU returned an incomplete or malformed bond record: {error}") from error
 
 
+def _normalize_isin(isin: str) -> str:
+    # Reject incomplete identifiers before downloading the public directory.
+    if not isinstance(isin, str):
+        raise NbuError("Enter a complete 12-character ISIN.")
+    normalized = isin.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", normalized):
+        raise NbuError("Enter a complete 12-character ISIN.")
+    return normalized
+
+
+def _find_bond(records: list[dict], isin: str) -> dict:
+    # Match only the exact domestic security, independently of other records in the directory.
+    matches = [row for row in records if row.get("cpcode") == isin and row.get("cptype") == "DCP"]
+
+    # Reject missing or ambiguous records without importing a partial source record.
+    if not matches:
+        raise NbuNotFound("ISIN was not found in the NBU domestic bond directory.")
+    if len(matches) != 1:
+        raise NbuError("NBU returned multiple records for this ISIN.")
+    return parse_bond_data(matches[0])
+
+
 class NbuClient:
-    """Fetch the public directory for each bond lookup."""
+    """Fetch the public directory once per individual or batch bond lookup."""
 
     def __init__(self, *, timeout: float = 10):
         """Configure the NBU request timeout in seconds."""
@@ -117,17 +140,31 @@ class NbuClient:
         """Fetch metadata and payments for a domestic ISIN, raising NbuError on unavailable data."""
 
         # Validate and normalize the public identifier before making any network request.
-        isin = isin.strip().upper()
-        if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
-            raise NbuError("Enter a complete 12-character ISIN.")
+        isin = _normalize_isin(isin)
 
         # Fetch a fresh directory and match only the exact domestic issue.
-        records = self._download()
-        matches = [row for row in records if row.get("cpcode") == isin and row.get("cptype") == "DCP"]
+        return _find_bond(self._download(), isin)
 
-        # Reject missing or ambiguous records without importing a partial calendar.
-        if not matches:
-            raise NbuNotFound("ISIN was not found in the NBU domestic bond directory.")
-        if len(matches) != 1:
-            raise NbuError("NBU returned multiple records for this ISIN.")
-        return parse_bond_data(matches[0])
+
+    def lookup_many(self, isins: Iterable[str]) -> dict[str, dict]:
+        """Fetch source records for the ISIN iterable with one directory request, or none for an empty iterable.
+
+        Return normalized ISIN keys mapped to {"data": parsed bond or None, "error": message or None}.
+        Missing, ambiguous and malformed records fail independently. Parsing preserves unsupported values
+        for subsequent domain validation, exactly as lookup does. Invalid identifiers and directory download
+        failures raise NbuError for the whole call. No cached results are reused.
+        """
+        # Normalize and deduplicate all requested identifiers before opening a network connection.
+        wanted = list(dict.fromkeys(_normalize_isin(isin) for isin in isins))
+        if not wanted:
+            return {}
+
+        # Load one fresh directory for all identifiers and keep each record's parse result independent.
+        records = self._download()
+        results = {}
+        for isin in wanted:
+            try:
+                results[isin] = {"data": _find_bond(records, isin), "error": None}
+            except NbuError as error:
+                results[isin] = {"data": None, "error": str(error)}
+        return results
