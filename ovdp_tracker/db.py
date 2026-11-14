@@ -1,13 +1,22 @@
 """High-level storage API with SQLite details kept inside this module."""
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import sqlite3
 
 from ovdp_tracker.money import parse_money
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / "instance" / "portfolio.sqlite3"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+_SNAPSHOT_SCHEMA_STATEMENT = """
+    CREATE TABLE bank_offer_snapshots (
+        provider_key TEXT PRIMARY KEY NOT NULL CHECK (length(trim(provider_key)) > 0),
+        fetched_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+    )
+"""
 
 # Execute individual SQL statements to create the schema in one transaction.
 # In Python 3.11, executescript() commits any pending transaction first.
@@ -102,6 +111,7 @@ _SCHEMA_STATEMENTS += tuple(
     """
     for operation in ("INSERT", "UPDATE")
 )
+_SCHEMA_STATEMENTS += (_SNAPSHOT_SCHEMA_STATEMENT,)
 
 _LOT_SELECT = """
     SELECT l.*, i.isin, i.nominal, i.currency, i.maturity_date,
@@ -243,13 +253,19 @@ class Database:
 
 
     def _initialize_schema(self) -> None:
-        """Initialize an empty database without recreating an existing schema."""
+        """Create empty storage or extend schema 3 without recreating portfolio tables."""
 
         # Keep version checks and schema creation in a single atomic transaction.
         with self.transaction():
             # Reuse the current schema without recreating any database objects.
             version = self.get_schema_version()
             if version == SCHEMA_VERSION:
+                return
+
+            # Extend the supported portfolio schema and update its version atomically.
+            if version == 3:
+                self._execute(_SNAPSHOT_SCHEMA_STATEMENT)
+                self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 return
 
             # Reject versions that this application cannot safely interpret.
@@ -271,6 +287,41 @@ class Database:
             for statement in _SCHEMA_STATEMENTS:
                 self._execute(statement)
             self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+    def get_bank_offer_snapshot(self, provider_key: str) -> dict | None:
+        """Return provider_key's normalized snapshot with its UTC fetched_at string, or None if not loaded."""
+
+        # Find the source's last successful snapshot without touching portfolio data.
+        record = self._fetch_one("SELECT * FROM bank_offer_snapshots WHERE provider_key = ?", (provider_key,))
+        if record is None:
+            return None
+
+        # Decode the domain payload and restore its separately stored source and loading time.
+        payload = json.loads(record["payload"])
+        return {**payload, "provider_key": record["provider_key"], "fetched_at": record["fetched_at"]}
+
+
+    def replace_bank_offer_snapshot(self, snapshot: dict) -> None:
+        """Replace a source's complete normalized snapshot, including all currencies and its UTC fetched_at.
+
+        The dictionary contains provider_key, fetched_at, bank_name, offers and NBU diagnostics.
+        Monetary values and rates must already be normalized decimal strings; no values are rounded or coerced.
+        """
+
+        # Serialize domain data before acquiring the write lock, preserving exact decimal strings.
+        payload = snapshot.copy()
+        provider_key = payload.pop("provider_key")
+        fetched_at = payload.pop("fetched_at")
+        serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+
+        # Replace the full source snapshot and its loading time in the same atomic write.
+        with self._write_scope():
+            self._execute(
+                "INSERT INTO bank_offer_snapshots (provider_key, fetched_at, payload) VALUES (?, ?, ?) "
+                "ON CONFLICT(provider_key) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload",
+                (provider_key, fetched_at, serialized),
+            )
 
 
     def add_bank(self, name: str) -> dict:
