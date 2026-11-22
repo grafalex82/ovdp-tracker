@@ -8,6 +8,7 @@ from itsdangerous import URLSafeSerializer
 from .db import Database
 from .nbu import NbuClient
 from .messages import user_message
+from .privatbank import PrivatBankClient
 from .web import purchase_pages, render_portfolio, with_database
 
 
@@ -20,6 +21,7 @@ def create_app(config: dict | None = None) -> Flask:
     if config is not None:
         app.config.update(config)
     app.extensions["nbu"] = NbuClient()
+    app.extensions["privatbank"] = PrivatBankClient()
     app.extensions["issue_signer"] = URLSafeSerializer(app.config.get("SECRET_KEY") or token_hex(32), salt="nbu-issue")
 
     # Initialize or verify storage before accepting requests.

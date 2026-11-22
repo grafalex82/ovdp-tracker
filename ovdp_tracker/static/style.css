@@ -181,6 +181,10 @@ tbody tr:hover { background: var(--row-hover); }
 .positions-table :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(6)) { text-align: right; }
 
 .calendar-table th { min-width: 110px; white-space: normal; }
+.offers-table th { min-width: 110px; max-width: 160px; white-space: normal; }
+.offers-table td { min-width: 110px; max-width: 230px; white-space: normal; vertical-align: top; }
+.offers-table td:first-child { white-space: nowrap; }
+.offers-table small { display: block; color: var(--muted); font-size: 13px; }
 .payments-table { font-size: 14px; }
 .payments-table th, .payments-table td { padding: 10px 6px; vertical-align: top; white-space: normal; }
 .payments-table td { overflow-wrap: anywhere; }

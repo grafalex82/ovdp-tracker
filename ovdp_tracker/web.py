@@ -2,6 +2,7 @@
 
 from calendar import monthrange
 from datetime import date
+from decimal import Decimal
 from functools import wraps
 import json
 
@@ -19,6 +20,8 @@ from .payments import PaymentValidationError, confirm_payment, delete_payment as
 from .payments import edit_payment as save_payment_correction
 from .portfolio import get_lot_details, get_position_details, list_payment_events, list_positions
 from .nbu import NbuError, NbuNotFound
+from .offers import OfferRefreshError, prepare_offer_rows, refresh_offers
+from .privatbank import BANK_NAME, PROVIDER_KEY
 from .quantity import MAX_BOND_QUANTITY
 from .sales import SaleValidationError, check_history, create_sale, validate_sale
 from .purchases import (
@@ -64,6 +67,76 @@ def format_money(value: str) -> str:
 def format_annual_rate(value) -> str:
     """Format a fractional annual rate as a percentage with two decimal places."""
     return f"{value * 100:.2f}".replace(".", ",") + "%"
+
+
+@purchase_pages.app_template_filter("quoted_rate")
+def format_quoted_rate(value: str) -> str:
+    """Format a source percentage string with two decimal places without changing its scale."""
+    return f"{Decimal(value):.2f}".replace(".", ",") + "%"
+
+
+@purchase_pages.app_template_filter("offer_reason")
+def describe_offer_reason(message: str) -> str:
+    """Translate a saved source diagnostic without exposing unknown external text."""
+
+    # Distinguish an unavailable reference directory from an invalid record for one issue.
+    if message.startswith("NBU reference data is unavailable:"):
+        return "Справочник НБУ недоступен. Номинальные ставки не загружены."
+    if message.startswith("NBU returned an incomplete or malformed bond record:"):
+        return "Запись НБУ неполна или содержит неподдерживаемые данные."
+
+    # Translate known diagnostics using the same boundary as the existing forms.
+    return user_message(message)
+
+
+def render_bank_offers(database: Database, currency: str, error: str = "", status: int = 200):
+    """Render the saved bank catalogue for currency, retaining source dates and any refresh error."""
+
+    # Read only the independent snapshot and report storage failures at the HTTP boundary.
+    try:
+        snapshot = database.get_bank_offer_snapshot(PROVIDER_KEY)
+    except DatabaseError:
+        current_app.logger.exception("Could not read bank offers.")
+        snapshot, error, status = None, "Не удалось прочитать сохранённые предложения. Повторите попытку.", 503
+
+    # Derive every displayed value from the selected saved rows without consulting a network client.
+    rows = prepare_offer_rows(snapshot, currency)
+    quote_dates = sorted({row["quote_date"] for row in rows})
+    return render_template(
+        "offers.html", snapshot=snapshot, rows=rows, currency=currency, currencies=CURRENCIES,
+        bank_name=BANK_NAME, quote_dates=quote_dates, error=error,
+    ), status
+
+
+@purchase_pages.get("/offers")
+@with_database
+def bank_offers(database: Database):
+    """Show one currency of the last successful bank snapshot without fetching external data."""
+    currency = request.args.get("currency", "UAH")
+    return render_bank_offers(database, currency if currency in CURRENCIES else "UAH")
+
+
+@purchase_pages.post("/offers/refresh")
+@with_database
+def refresh_bank_offers(database: Database):
+    """Refresh all bank currencies and retain the selected currency on success or failure."""
+
+    # Normalize the selected view before loading all currencies through explicitly supplied clients.
+    currency = request.form.get("currency", "UAH")
+    currency = currency if currency in CURRENCIES else "UAH"
+    try:
+        refresh_offers(database, current_app.extensions["privatbank"], current_app.extensions["nbu"])
+    except OfferRefreshError as exception:
+        reason = user_message(str(exception).removeprefix("Could not refresh bank offers: "))
+        error = f"Не удалось актуализировать предложения. {reason} Сохранённые данные не изменены."
+        return render_bank_offers(database, currency, error, 503)
+    except DatabaseError:
+        current_app.logger.exception("Could not save bank offers.")
+        error = "Не удалось сохранить предложения. Сохранённые данные не изменены; повторите попытку."
+        return render_bank_offers(database, currency, error, 503)
+
+    # Open the committed snapshot through GET so a reload does not repeat the network update.
+    return redirect(url_for("purchases.bank_offers", currency=currency, refreshed="1"))
 
 
 @purchase_pages.app_template_filter("portfolio_share")

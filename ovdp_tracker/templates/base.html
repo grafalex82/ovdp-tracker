@@ -13,7 +13,8 @@
       <header class="site-header">
         <p class="site-name"><span class="site-logo" aria-hidden="true">О</span>ОВДП Трекер</p>
         <nav aria-label="Основные разделы" class="section-nav">
-          {% if request.endpoint in ['purchases.payment_list', 'purchases.statistics'] %}
+          {% if request.endpoint in ['purchases.payment_list', 'purchases.statistics',
+                                    'purchases.bank_offers', 'purchases.refresh_bank_offers'] %}
           <a href="{{ url_for('index') }}">Портфель</a>
           {% elif request.endpoint == 'index' %}
           <span aria-current="page">Портфель</span>
@@ -29,6 +30,11 @@
           <span aria-current="page">Статистика</span>
           {% else %}
           <a href="{{ url_for('purchases.statistics') }}">Статистика</a>
+          {% endif %}
+          {% if request.endpoint in ['purchases.bank_offers', 'purchases.refresh_bank_offers'] %}
+          <span aria-current="page">Предложения банков</span>
+          {% else %}
+          <a href="{{ url_for('purchases.bank_offers') }}">Предложения банков</a>
           {% endif %}
         </nav>
       </header>

@@ -181,7 +181,7 @@ def test_unusable_calendar_preserves_price_metadata_and_bank_yield(quotes, probl
     assert offer["calendar"] == [] and offer["calendar_error"]
 
 
-def test_different_and_zero_coupon_amounts_are_kept_and_past_events_are_excluded(quotes):
+def test_different_zero_and_historical_coupons_are_preserved_for_date_specific_calculations(quotes):
     # Include an unsorted historical coupon, a same-day zero coupon and distinct future amounts.
     quote = quotes[1]
     quote["coupons"][0]["value"] = Decimal("80.12")
@@ -192,8 +192,9 @@ def test_different_and_zero_coupon_amounts_are_kept_and_past_events_are_excluded
 
     # Never derive a coupon from either bank yield or a fixed nominal amount.
     offer, = parse_offers([quote])
-    assert offer["calendar_error"] is None
+    assert offer["calendar_error"] is None and offer["calendar_complete"] is True
     assert offer["calendar"] == [
+        {"kind": "coupon", "payment_date": "2026-11-15", "amount": "99.99"},
         {"kind": "coupon", "payment_date": "2026-11-16", "amount": "0.00"},
         {"kind": "coupon", "payment_date": "2026-12-23", "amount": "80.12"},
         {"kind": "coupon", "payment_date": "2027-06-23", "amount": "85.50"},

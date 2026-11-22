@@ -1,7 +1,7 @@
-"""Refresh independent bank snapshots and calculate offers on their quotation dates."""
+"""Refresh bank snapshots, calculate quotation-date yields and estimate income starting today."""
 
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from .analytics import xirr
 from .db import Database
@@ -77,7 +77,28 @@ def refresh_offers(database: Database, bank_client: PrivatBankClient, nbu_client
     return snapshot
 
 
-def _prepare_offer(offer: dict) -> dict:
+def _total_income(offer: dict, today: date) -> dict:
+    # Refuse incomplete legacy calendars when today's cutoff precedes their saved quotation-date cutoff.
+    if today.isoformat() < offer["quote_date"] and not offer.get("calendar_complete"):
+        return {"total_income": None, "total_income_error": "Refresh bank offers to calculate income from today."}
+    redemptions = [event for event in offer["calendar"] if event["kind"] == "redemption"]
+    if len(redemptions) != 1:
+        return {"total_income": None, "total_income_error": "The calendar must contain exactly one redemption."}
+
+    # Use the actual principal and each coupon from today onward, including today's and zero-value coupons.
+    amounts = [parse_money(redemptions[0]["amount"]), parse_money(offer["purchase_price"]).copy_negate()]
+    amounts.extend(
+        parse_money(event["amount"]) for event in offer["calendar"]
+        if event["kind"] == "coupon" and event["payment_date"] >= today.isoformat()
+    )
+
+    # Reserve enough decimal digits for an exact sum even under a caller's small precision context.
+    with localcontext() as context:
+        context.prec = max(amount.adjusted() for amount in amounts) + 3 + len(str(len(amounts)))
+        return {"total_income": sum(amounts, Decimal("0.00")), "total_income_error": None}
+
+
+def _prepare_offer(offer: dict, today: date) -> dict:
     # Preserve the source fields and calculate the term from this row's quotation date.
     quote_date = date.fromisoformat(offer["quote_date"])
     maturity_date = date.fromisoformat(offer["maturity_date"])
@@ -85,12 +106,18 @@ def _prepare_offer(offer: dict) -> dict:
     calendar_error = offer.get("calendar_error")
     if not offer.get("calendar"):
         calendar_error = calendar_error or "Missing payment calendar."
-    row.update({"calendar_error": calendar_error, "next_coupon": None, "flows": []})
+    row.update({
+        "calendar_error": calendar_error, "next_coupon": None, "flows": [],
+        "total_income": None, "total_income_error": calendar_error,
+    })
 
     # Do not calculate from a partial calendar or manufacture an unknown coupon amount.
     if calendar_error:
         row["xirr"] = {"rate": None, "reason": "invalid_calendar"}
         return row
+
+    # Calculate today's monetary income independently of the quotation-date yield.
+    row.update(_total_income(offer, today))
 
     # Retain each future payment's own exact amount, including zero and quotation-day coupons.
     events = sorted(
@@ -108,17 +135,20 @@ def _prepare_offer(offer: dict) -> dict:
     return row
 
 
-def prepare_offer_rows(snapshot: dict | None, currency: str = "UAH") -> list[dict]:
+def prepare_offer_rows(snapshot: dict | None, currency: str = "UAH", *, today: date | None = None) -> list[dict]:
     """Return one currency's saved offers ordered by maturity and ISIN, without network or storage operations.
 
     Use UAH for an unknown currency and return an empty list for an absent or empty snapshot.
-    Each new row adds days_to_maturity, next_coupon, Decimal flows and a fractional xirr result.
+    Each new row adds days_to_maturity, next_coupon, Decimal flows, total_income and a fractional xirr result.
+    Total income uses coupons from today inclusively plus redemption principal minus the purchase price.
+    Use the local current date when today is omitted; incomplete calendars return an income error instead.
     A missing next_coupon with no calendar_error means there are no future coupons. Zero coupons remain real events.
     """
     # Select a single supported currency without changing any saved quotation data.
     currency = currency if currency in CURRENCIES else "UAH"
     offers = [] if snapshot is None else [offer for offer in snapshot["offers"] if offer["currency"] == currency]
+    today = today if today is not None else date.today()
 
     # Calculate each row on its own quotation date and keep the catalogue's deterministic initial order.
     ordered = sorted(offers, key=lambda offer: (offer["maturity_date"], offer["isin"]))
-    return [_prepare_offer(offer) for offer in ordered]
+    return [_prepare_offer(offer, today) for offer in ordered]

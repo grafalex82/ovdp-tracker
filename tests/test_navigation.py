@@ -31,6 +31,7 @@ def test_available_pages_share_sections_and_current_breadcrumb(app, lot, page, c
     assert re.search(r'<(?:a|span)\b[^>]*aria-current="(?:page|true)"[^>]*>Портфель</', sections)
     assert '<a href="/payments">Выплаты</a>' in sections
     assert '<a href="/statistics">Статистика</a>' in sections
+    assert '<a href="/offers">Предложения банков</a>' in sections
     assert "Скоро" not in sections
     assert "Добавить облигацию" not in sections
     assert "Закрытые позиции" not in sections
@@ -97,3 +98,52 @@ def test_rejected_form_keeps_shared_navigation_and_populated_fields(app, databas
     assert '<span aria-current="page">Добавить облигацию</span>' in navigation(html, "Хлебные крошки")
     assert 'aria-current="true">Портфель</a>' in navigation(html, "Основные разделы")
     assert database.list_lots() == []
+
+
+@pytest.mark.parametrize("path, section", [
+    ("/", "Портфель"), ("/payments", "Выплаты"), ("/statistics", "Статистика"),
+    ("/offers", "Предложения банков"),
+])
+def test_top_level_pages_have_exactly_one_current_section(app, path, section):
+    html = app.test_client().get(path).get_data(as_text=True)
+    sections = navigation(html, "Основные разделы")
+    assert sections.count('aria-current=') == 1
+    assert f'<span aria-current="page">{section}</span>' in sections
+    assert all(label in sections for label in ("Портфель", "Выплаты", "Статистика", "Предложения банков"))
+    if path == "/offers":
+        assert '<a href="/">Портфель</a>' in sections
+        assert '<span aria-current="page">Предложения банков</span>' in navigation(html, "Хлебные крошки")
+
+
+@pytest.mark.parametrize("page", ["issue", "purchase", "delete", "sale", "sale_edit", "payment", "payment_edit"])
+def test_nested_details_and_editors_keep_four_sections_and_form_protection(app, database, lot, payment, page):
+    # Supply a valid editable calendar and saved operations for every nested page.
+    database.add_scheduled_payment(
+        issue_id=lot["issue_id"], kind="redemption", planned_date=lot["maturity_date"], amount=lot["nominal"],
+    )
+    actual = database.add_actual_payment(
+        lot_id=lot["id"], scheduled_payment_id=payment["id"], actual_date="2024-08-15", amount="800",
+    )
+    sale = database.add_sale(lot_id=lot["id"], sale_date="2025-01-01", sale_price="1050", quantity=1)
+    pending = database.add_scheduled_payment(
+        issue_id=lot["issue_id"], kind="coupon", planned_date="2025-08-15", amount="80",
+    )
+    prefix = f'/purchases/{lot["id"]}'
+    paths = {
+        "issue": f'/issues/{lot["isin"]}/edit', "purchase": f"{prefix}/edit", "delete": f"{prefix}/delete",
+        "sale": f"{prefix}/sales/new", "sale_edit": f'{prefix}/sales/{sale["id"]}/edit',
+        "payment": f'{prefix}/payments/{pending["id"]}/confirm',
+        "payment_edit": f'{prefix}/payments/{actual["id"]}/edit',
+    }
+
+    # Keep each editor in the portfolio and expose the new tab as a normal link intercepted by shared protection.
+    response = app.test_client().get(paths[page])
+    html = response.get_data(as_text=True)
+    sections = navigation(html, "Основные разделы")
+    assert response.status_code == 200
+    assert sections.count("aria-current=") == 1 and 'aria-current="true">Портфель</a>' in sections
+    assert '<a href="/payments">Выплаты</a>' in sections
+    assert '<a href="/statistics">Статистика</a>' in sections
+    assert '<a href="/offers">Предложения банков</a>' in sections
+    if page != "delete":
+        assert "data-unsaved-form" in html and "/static/unsaved-form.js" in html

@@ -128,6 +128,7 @@ def test_unavailable_calendar_keeps_price_and_rates_without_calculating_partial_
     assert row["purchase_price"] == "1031.38" and row["nominal_rate"] == "15.68" and row["bank_yield"] == "13.0"
     assert row["days_to_maturity"] == 128
     assert row["next_coupon"] is None and row["calendar_error"]
+    assert row["total_income"] is None and row["total_income_error"] == row["calendar_error"]
     assert row["flows"] == []
     assert row["xirr"] == {"rate": None, "reason": "invalid_calendar"}
 
@@ -166,22 +167,16 @@ def test_numerical_failure_keeps_the_price_coupon_and_reference_rates(offer_snap
     assert row["nominal_rate"] == "15.68" and row["bank_yield"] == "13.0"
 
 
-def test_calculation_does_not_depend_on_today_or_either_source_rate(offer_snapshot, monkeypatch):
-    # Make any accidental dependency on the current date fail instead of shifting a saved quote.
-    class QuotationDate(date):
-        @classmethod
-        def today(cls):
-            """Reject current-date access in saved offer calculations."""
-            raise AssertionError("Saved offer calculations must use the quotation date.")
-
-    # Change both external rates without changing the dated purchase and payment flows.
-    expected = prepare_offer_rows(offer_snapshot)
-    monkeypatch.setattr("ovdp_tracker.offers.date", QuotationDate)
+def test_xirr_does_not_depend_on_today_or_either_source_rate(offer_snapshot):
+    # Change both external rates and today's income cutoff without changing the quotation-date flows.
+    expected = prepare_offer_rows(offer_snapshot, today=date(2026, 11, 14))
     for offer in offer_snapshot["offers"]:
         offer.update({"nominal_rate": None, "bank_yield": "999", "bank_yield_type": "YTM"})
-    rows = prepare_offer_rows(offer_snapshot)
+    rows = prepare_offer_rows(offer_snapshot, today=date(2027, 1, 1))
     assert [row["xirr"] for row in rows] == [row["xirr"] for row in expected]
     assert [row["days_to_maturity"] for row in rows] == [128, 219]
+    assert expected[1]["total_income"] == Decimal("89.31")
+    assert rows[1]["total_income"] == Decimal("3.81")
 
 
 def test_rows_use_their_own_quote_dates_and_sort_by_maturity_then_isin(offer_snapshot):
@@ -218,7 +213,58 @@ def test_large_money_remains_exact_under_low_decimal_precision(offer_snapshot):
     # Every amount passed to XIRR remains the original exact Decimal, with cents intact.
     with localcontext() as context:
         context.prec = 6
-        row = prepare_offer_rows(offer_snapshot)[0]
+        row = prepare_offer_rows(offer_snapshot, today=date(2026, 11, 14))[0]
     assert row["flows"][0]["amount"] == Decimal("-999999999999999999999999.99")
     assert row["flows"][2]["amount"] == Decimal("999999999999999999999999.99")
     assert row["xirr"]["reason"] is None
+    assert row["total_income"] == Decimal("78.40")
+
+
+@pytest.mark.parametrize("today, expected", [
+    (date(2026, 11, 14), "54.77"), (date(2026, 11, 15), "52.27"), (date(2026, 11, 16), "47.02"),
+    (date(2027, 3, 24), "47.02"), (date(2027, 3, 25), "-31.38"),
+])
+def test_total_income_includes_today_and_future_coupons_independently_of_quote_date(offer_snapshot, today, expected):
+    # Keep coupons before, on and after today's cutoff, including events before the future quotation date.
+    offer = offer_snapshot["offers"][0]
+    offer["calendar"].extend([
+        {"kind": "coupon", "payment_date": "2026-11-13", "amount": "99.99"},
+        {"kind": "coupon", "payment_date": "2026-11-14", "amount": "2.50"},
+        {"kind": "coupon", "payment_date": "2026-11-15", "amount": "5.25"},
+    ])
+    original = deepcopy(offer_snapshot)
+
+    # Apply the requested nominal-plus-coupons-minus-price formula while leaving the source and XIRR unchanged.
+    row = prepare_offer_rows(offer_snapshot, today=today)[0]
+    assert row["total_income"] == Decimal(expected) and row["total_income_error"] is None
+    assert row["xirr"]["rate"] == pytest.approx(0.13555872, abs=0.000001)
+    assert offer_snapshot == original
+
+
+@pytest.mark.parametrize("coupon, nominal, price, expected", [
+    ("0.00", "500.00", "499.99", "0.01"), ("2.51", "500.00", "501.50", "1.01"),
+    ("0.00", "1000.00", "1000.00", "0.00"), (None, "500.00", "510.25", "-10.25"),
+])
+def test_total_income_uses_actual_principal_and_exact_signed_money(offer_snapshot, coupon, nominal, price, expected):
+    # Use a principal other than a fixed thousand and permit known zero coupons or a coupon-free bond.
+    offer = offer_snapshot["offers"][0]
+    offer["purchase_price"] = price
+    offer["calendar"] = [{"kind": "redemption", "payment_date": "2027-03-24", "amount": nominal}]
+    if coupon is not None:
+        offer["calendar"].append({"kind": "coupon", "payment_date": "2026-11-14", "amount": coupon})
+
+    # Preserve cents and distinguish a real zero or loss from an unavailable result.
+    row = prepare_offer_rows(offer_snapshot, today=date(2026, 11, 14))[0]
+    assert row["total_income"] == Decimal(expected) and row["total_income_error"] is None
+
+
+def test_legacy_snapshot_requires_refresh_only_when_today_precedes_its_calendar_cutoff(offer_snapshot):
+    # Represent a snapshot written before complete source calendars were retained.
+    offer_snapshot["offers"][0].pop("calendar_complete")
+    early = prepare_offer_rows(offer_snapshot, today=date(2026, 11, 14))[0]
+    on_quote = prepare_offer_rows(offer_snapshot, today=date(2026, 11, 16))[0]
+
+    # Keep the old quote usable and avoid claiming complete income for potentially discarded coupons.
+    assert early["total_income"] is None and "Refresh bank offers" in early["total_income_error"]
+    assert early["xirr"] == on_quote["xirr"]
+    assert on_quote["total_income"] == Decimal("47.02") and on_quote["total_income_error"] is None

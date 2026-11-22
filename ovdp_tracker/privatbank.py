@@ -109,7 +109,7 @@ def _bank_yield(record: dict) -> dict:
         return {"bank_yield": None, "bank_yield_type": yield_type, "bank_yield_error": "Bank yield is unavailable."}
 
 
-def _calendar(events, quote_date: date, maturity_date: date) -> list[dict]:
+def _calendar(events, maturity_date: date) -> list[dict]:
     # Require a complete source calendar rather than manufacturing missing redemption or coupon values.
     if not isinstance(events, list) or not events:
         raise ValueError("Missing or incomplete payment calendar.")
@@ -135,11 +135,10 @@ def _calendar(events, quote_date: date, maturity_date: date) -> list[dict]:
             coupon_dates.add(day)
         result.append({"kind": kind, "payment_date": day.isoformat(), "amount": amount})
 
-    # Discard past events only after checking completeness, and keep same-day coupon and redemption separate.
+    # Keep all validated events so calculations can use either today or the quotation date as their cutoff.
     if len(redemptions) != 1:
         raise ValueError("The calendar must contain exactly one redemption.")
-    future = [event for event in result if event["payment_date"] >= quote_date.isoformat()]
-    return sorted(future, key=lambda event: (event["payment_date"], event["kind"]))
+    return sorted(result, key=lambda event: (event["payment_date"], event["kind"]))
 
 
 def parse_offers(records: list[dict]) -> list[dict]:
@@ -179,13 +178,14 @@ def parse_offers(records: list[dict]) -> list[dict]:
         # Keep valid prices and rates when the complete source calendar cannot be used safely.
         calendar_error = None
         try:
-            calendar = _calendar(record.get("coupons"), quote_date, maturity_date)
+            calendar = _calendar(record.get("coupons"), maturity_date)
         except ValueError as error:
             calendar, calendar_error = [], str(error)
         offers.append({
             "provider_key": PROVIDER_KEY, "bank_name": BANK_NAME, "isin": isin, "currency": currency,
             "quote_date": quote_date.isoformat(), "maturity_date": maturity_date.isoformat(),
             "purchase_price": price, **_bank_yield(record), "calendar": calendar, "calendar_error": calendar_error,
+            "calendar_complete": calendar_error is None,
         })
     return offers
 
