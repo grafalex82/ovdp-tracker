@@ -36,9 +36,9 @@ def assert_empty(database):
     assert all(records == [] for records in snapshot(database).values())
 
 
-def test_first_start_creates_empty_version_four_database(database, database_path):
+def test_first_start_creates_empty_version_five_database(database, database_path):
     assert database_path.is_file()
-    assert database.get_schema_version() == 4
+    assert database.get_schema_version() == 5
     assert_empty(database)
 
 

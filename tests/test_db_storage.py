@@ -167,4 +167,4 @@ def test_schema_has_event_amounts_without_a_shared_coupon_column(database):
     assert "coupon_amount" not in issue_columns
     assert {"issue_date", "nominal_rate", "coupon_period", "bond_type"} <= issue_columns
     assert "amount" in event_columns
-    assert database.get_schema_version() == 4
+    assert database.get_schema_version() == 5

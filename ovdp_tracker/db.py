@@ -8,12 +8,26 @@ import sqlite3
 from ovdp_tracker.money import parse_money
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / "instance" / "portfolio.sqlite3"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SNAPSHOT_SCHEMA_STATEMENT = """
     CREATE TABLE bank_offer_snapshots (
         provider_key TEXT PRIMARY KEY NOT NULL CHECK (length(trim(provider_key)) > 0),
         fetched_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+    )
+"""
+
+_OFFER_SCHEMA_STATEMENT = """
+    CREATE TABLE bank_offers (
+        id INTEGER PRIMARY KEY,
+        provider_key TEXT NOT NULL,
+        bank_name TEXT NOT NULL,
+        isin TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        quote_date TEXT NOT NULL,
+        purchase_price TEXT NOT NULL,
+        position INTEGER NOT NULL,
         payload TEXT NOT NULL
     )
 """
@@ -111,7 +125,7 @@ _SCHEMA_STATEMENTS += tuple(
     """
     for operation in ("INSERT", "UPDATE")
 )
-_SCHEMA_STATEMENTS += (_SNAPSHOT_SCHEMA_STATEMENT,)
+_SCHEMA_STATEMENTS += (_SNAPSHOT_SCHEMA_STATEMENT, _OFFER_SCHEMA_STATEMENT)
 
 _LOT_SELECT = """
     SELECT l.*, i.isin, i.nominal, i.currency, i.maturity_date,
@@ -253,7 +267,7 @@ class Database:
 
 
     def _initialize_schema(self) -> None:
-        """Create empty storage or extend schema 3 without recreating portfolio tables."""
+        """Create empty storage or migrate supported schemas without recreating portfolio tables."""
 
         # Keep version checks and schema creation in a single atomic transaction.
         with self.transaction():
@@ -262,9 +276,23 @@ class Database:
             if version == SCHEMA_VERSION:
                 return
 
-            # Extend the supported portfolio schema and update its version atomically.
+            # Add snapshot storage to schema 3 before migrating either supported legacy schema.
             if version == 3:
                 self._execute(_SNAPSHOT_SCHEMA_STATEMENT)
+                version = 4
+
+            # Split saved source snapshots into metadata and individual quotations atomically.
+            if version == 4:
+                self._execute(_OFFER_SCHEMA_STATEMENT)
+                snapshots = self._fetch_all("SELECT * FROM bank_offer_snapshots")
+                for snapshot in snapshots:
+                    payload = json.loads(snapshot["payload"])
+                    offers = payload.pop("offers")
+                    self._save_snapshot_offers(snapshot["provider_key"], payload["bank_name"], offers)
+                    self._execute(
+                        "UPDATE bank_offer_snapshots SET payload = ? WHERE provider_key = ?",
+                        (json.dumps(payload, ensure_ascii=False, allow_nan=False), snapshot["provider_key"]),
+                    )
                 self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 return
 
@@ -289,6 +317,18 @@ class Database:
             self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
+    def _save_snapshot_offers(self, provider_key: str, bank_name: str, offers: list) -> None:
+        for position, offer in enumerate(offers):
+            self._execute(
+                "INSERT INTO bank_offers "
+                "(provider_key, bank_name, isin, currency, quote_date, purchase_price, position, payload) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (provider_key, offer.get("bank_name", bank_name), offer["isin"], offer["currency"],
+                 offer["quote_date"], offer["purchase_price"], position,
+                 json.dumps(offer, ensure_ascii=False, allow_nan=False)),
+            )
+
+
     def get_bank_offer_snapshot(self, provider_key: str) -> dict | None:
         """Return provider_key's normalized snapshot with its UTC fetched_at string, or None if not loaded."""
 
@@ -297,8 +337,10 @@ class Database:
         if record is None:
             return None
 
-        # Decode the domain payload and restore its separately stored source and loading time.
+        # Reconstruct the existing snapshot API from source metadata and its ordered quotations.
         payload = json.loads(record["payload"])
+        rows = self._fetch_all("SELECT payload FROM bank_offers WHERE provider_key = ? ORDER BY position", (provider_key,))
+        payload["offers"] = [json.loads(row["payload"]) for row in rows]
         return {**payload, "provider_key": record["provider_key"], "fetched_at": record["fetched_at"]}
 
 
@@ -313,10 +355,14 @@ class Database:
         payload = snapshot.copy()
         provider_key = payload.pop("provider_key")
         fetched_at = payload.pop("fetched_at")
+        json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        offers = payload.pop("offers")
         serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
 
         # Replace the full source snapshot and its loading time in the same atomic write.
         with self._write_scope():
+            self._execute("DELETE FROM bank_offers WHERE provider_key = ?", (provider_key,))
+            self._save_snapshot_offers(provider_key, payload["bank_name"], offers)
             self._execute(
                 "INSERT INTO bank_offer_snapshots (provider_key, fetched_at, payload) VALUES (?, ?, ?) "
                 "ON CONFLICT(provider_key) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload",
