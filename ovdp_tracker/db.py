@@ -9,6 +9,7 @@ from ovdp_tracker.money import parse_money
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / "instance" / "portfolio.sqlite3"
 SCHEMA_VERSION = 5
+_MANUAL_OFFER_SOURCE = "manual"
 
 _SNAPSHOT_SCHEMA_STATEMENT = """
     CREATE TABLE bank_offer_snapshots (
@@ -339,7 +340,9 @@ class Database:
 
         # Reconstruct the existing snapshot API from source metadata and its ordered quotations.
         payload = json.loads(record["payload"])
-        rows = self._fetch_all("SELECT payload FROM bank_offers WHERE provider_key = ? ORDER BY position", (provider_key,))
+        rows = self._fetch_all(
+            "SELECT payload FROM bank_offers WHERE provider_key = ? ORDER BY position", (provider_key,)
+        )
         payload["offers"] = [json.loads(row["payload"]) for row in rows]
         return {**payload, "provider_key": record["provider_key"], "fetched_at": record["fetched_at"]}
 
@@ -354,6 +357,8 @@ class Database:
         # Serialize domain data before acquiring the write lock, preserving exact decimal strings.
         payload = snapshot.copy()
         provider_key = payload.pop("provider_key")
+        if provider_key == _MANUAL_OFFER_SOURCE:
+            raise ValueError("The manual offer source cannot be replaced by a bank snapshot.")
         fetched_at = payload.pop("fetched_at")
         json.dumps(payload, ensure_ascii=False, allow_nan=False)
         offers = payload.pop("offers")
@@ -368,6 +373,111 @@ class Database:
                 "ON CONFLICT(provider_key) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload",
                 (provider_key, fetched_at, serialized),
             )
+
+
+    def list_bank_offers(self) -> list[dict]:
+        """Return all saved bank quotations with their storage ID and provider key as dictionaries."""
+
+        # Read both automatic and manual quotations without depending on source metadata.
+        rows = self._fetch_all("SELECT id, provider_key, bank_name, isin, payload FROM bank_offers ORDER BY id")
+
+        # Expose authoritative identifiers and normalized fields alongside the saved quotation data.
+        return [
+            {**json.loads(row["payload"]), "id": row["id"], "provider_key": row["provider_key"],
+             "bank_name": row["bank_name"], "isin": row["isin"]}
+            for row in rows
+        ]
+
+
+    def get_manual_bank_offer(self, offer_id: int) -> dict | None:
+        """Return the manual quotation with offer_id as a dictionary, or None if it does not exist."""
+
+        # Select only manual rows so automatic quotations cannot be edited through this API.
+        row = self._fetch_one(
+            "SELECT id, provider_key, bank_name, isin, payload FROM bank_offers WHERE id = ? AND provider_key = ?",
+            (offer_id, _MANUAL_OFFER_SOURCE),
+        )
+        if row is None:
+            return None
+
+        # Return the normalized identity together with the complete saved payload.
+        return {**json.loads(row["payload"]), "id": row["id"], "provider_key": row["provider_key"],
+                "bank_name": row["bank_name"], "isin": row["isin"]}
+
+
+    def _prepare_manual_offer(self, offer: dict) -> tuple[dict, str]:
+        # Normalize the identity and exact price before acquiring a database write lock.
+        data = {**offer, "bank_name": offer["bank_name"].strip(), "isin": offer["isin"].strip().upper()}
+        if not data["bank_name"] or not data["isin"]:
+            raise ValueError("Bank name and ISIN must not be empty.")
+        data["purchase_price"] = str(parse_money(data["purchase_price"]))
+        data.pop("id", None)
+        data["provider_key"] = _MANUAL_OFFER_SOURCE
+
+        # Preserve the remaining source fields exactly in a JSON-serializable payload.
+        return data, json.dumps(data, ensure_ascii=False, allow_nan=False)
+
+
+    def _check_manual_offer_unique(self, bank_name: str, isin: str, excluded_id: int | None = None) -> None:
+        # Compare case-folded bank names inside the same write transaction as insertion or update.
+        rows = self._fetch_all("SELECT id, bank_name, isin FROM bank_offers WHERE provider_key = ?",
+                               (_MANUAL_OFFER_SOURCE,))
+        if any(row["id"] != excluded_id and row["bank_name"].strip().casefold() == bank_name.casefold()
+               and row["isin"].strip().upper() == isin for row in rows):
+            raise DataIntegrityError("A manual offer already exists for this bank and ISIN.")
+
+
+    def add_manual_bank_offer(self, offer: dict) -> dict:
+        """Store a manual offer dictionary and return it with its ID; reject duplicate bank and ISIN pairs."""
+
+        # Normalize and serialize the quotation before starting the write.
+        data, serialized = self._prepare_manual_offer(offer)
+
+        # Check identity and insert the quotation under one write lock.
+        with self._write_scope():
+            self._check_manual_offer_unique(data["bank_name"], data["isin"])
+            row = self._insert_record("bank_offers", {
+                "provider_key": _MANUAL_OFFER_SOURCE, "bank_name": data["bank_name"], "isin": data["isin"],
+                "currency": data["currency"], "quote_date": data["quote_date"],
+                "purchase_price": data["purchase_price"], "position": 0, "payload": serialized,
+            })
+            return self.get_manual_bank_offer(row["id"])
+
+
+    def update_manual_bank_offer(self, offer_id: int, offer: dict) -> dict | None:
+        """Replace manual offer_id with offer and return it, or None when no manual quotation exists."""
+
+        # Prepare a complete replacement before locking storage.
+        data, serialized = self._prepare_manual_offer(offer)
+
+        # Check existence and uniqueness under the same write lock as the update.
+        with self._write_scope():
+            if self.get_manual_bank_offer(offer_id) is None:
+                return None
+            self._check_manual_offer_unique(data["bank_name"], data["isin"], offer_id)
+            self._execute(
+                "UPDATE bank_offers SET bank_name = ?, isin = ?, currency = ?, quote_date = ?, "
+                "purchase_price = ?, payload = ? WHERE id = ? AND provider_key = ?",
+                (data["bank_name"], data["isin"], data["currency"], data["quote_date"], data["purchase_price"],
+                 serialized, offer_id, _MANUAL_OFFER_SOURCE),
+            )
+            return self.get_manual_bank_offer(offer_id)
+
+
+    def delete_manual_bank_offer(self, offer_id: int) -> bool:
+        """Delete the manual quotation with offer_id; return False if it is absent or automatic."""
+        with self._write_scope():
+            return self._execute("DELETE FROM bank_offers WHERE id = ? AND provider_key = ?",
+                                 (offer_id, _MANUAL_OFFER_SOURCE)).rowcount > 0
+
+
+    def clear_bank_offers(self) -> None:
+        """Delete all saved quotations and source metadata together, leaving portfolio data unchanged."""
+
+        # Remove every source and its metadata as one write, including successful empty snapshots.
+        with self._write_scope():
+            self._execute("DELETE FROM bank_offers")
+            self._execute("DELETE FROM bank_offer_snapshots")
 
 
     def add_bank(self, name: str) -> dict:
