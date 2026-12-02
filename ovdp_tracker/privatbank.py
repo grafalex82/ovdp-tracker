@@ -6,9 +6,12 @@ from http.client import HTTPException
 from http.cookiejar import CookieJar
 import json
 import re
+import ssl
 from urllib.error import URLError
 from urllib.parse import urlencode, urljoin, urlsplit
-from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+import certifi
 
 from ovdp_tracker.money import operation_amount, parse_money
 
@@ -230,7 +233,9 @@ class PrivatBankClient:
         Raise PrivatBankError for transport errors or invalid required quote fields.
         """
         # Initialize an isolated cookie jar without any saved account or browser credentials.
-        opener = build_opener(HTTPCookieProcessor(CookieJar()), _NoRedirects())
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=certifi.where())
+        opener = build_opener(HTTPCookieProcessor(CookieJar()), _NoRedirects(), HTTPSHandler(context=context))
         session = self._request(opener, INIT_URL, b"")
         if not isinstance(session, dict) or session.get("session_type") != "public":
             raise PrivatBankError("Privat24 did not create a public session.")

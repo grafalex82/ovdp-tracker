@@ -5,12 +5,14 @@ from http.client import HTTPException
 from io import BytesIO
 import json
 from pathlib import Path
+import ssl
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 from urllib.request import HTTPSHandler, build_opener
 from urllib.response import addinfourl
 
 import pytest
+import certifi
 
 from ovdp_tracker.privatbank import INIT_URL, MAX_RESPONSE_BYTES, PrivatBankClient, PrivatBankError
 
@@ -24,7 +26,7 @@ def response_json(data, **fields):
 @pytest.fixture
 def public_transport(monkeypatch):
     # Keep the real opener and cookie processor while replacing every HTTPS connection.
-    state = {"responses": [], "requests": [], "jars": [], "read_sizes": []}
+    state = {"responses": [], "requests": [], "jars": [], "contexts": [], "read_sizes": []}
 
     class ResponseBody(BytesIO):
         def read(self, size=-1):
@@ -52,6 +54,7 @@ def public_transport(monkeypatch):
 
     def make_opener(*handlers):
         state["jars"].append(handlers[0].cookiejar)
+        state["contexts"].append(handlers[2]._context)
         return build_opener(Transport(), *handlers)
 
     # Fail on an unexpected request instead of falling back to a real network connection.
@@ -93,6 +96,18 @@ def test_each_refresh_has_an_independent_cookie_jar(public_transport):
     assert public_transport["jars"][0] is not public_transport["jars"][1]
     assert public_transport["requests"][2].get_header("Cookie") is None
     assert public_transport["requests"][3].get_header("Cookie") is None
+
+
+def test_public_transport_verifies_certificates_with_bundled_roots(public_transport):
+    # Capture the TLS context used by the complete public request sequence.
+    public_transport["responses"] = [response_json(INIT_DATA), response_json([])]
+    assert PrivatBankClient().fetch_offers() == []
+    context = public_transport["contexts"][0]
+
+    # Keep hostname and certificate verification enabled and include the maintained CA bundle.
+    bundled = ssl.create_default_context(cafile=certifi.where())
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert set(bundled.get_ca_certs(binary_form=True)) <= set(context.get_ca_certs(binary_form=True))
 
 
 @pytest.mark.parametrize("base", ["/api/p24/pub/", "https://next.privat24.ua/api/p24/pub/"])
