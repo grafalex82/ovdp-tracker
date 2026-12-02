@@ -2,18 +2,128 @@
 
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+import re
 
 from .analytics import xirr
 from .db import Database
 from .money import parse_money
 from .nbu import NbuClient, NbuError
 from .privatbank import BANK_NAME, PROVIDER_KEY, PrivatBankClient, PrivatBankError
+from .purchases import IssueValidationError, parse_date, validate_imported_issue
 
 CURRENCIES = ("UAH", "USD", "EUR")
 
 
 class OfferRefreshError(ValueError):
     """Bank quotations could not be loaded or validated; the saved snapshot remains unchanged."""
+
+
+class ManualOfferValidationError(ValueError):
+    """Carry manual quotation or NBU validation errors by field."""
+
+
+    def __init__(self, errors: dict):
+        """Store field-to-message mappings from errors for callers displaying a quotation form."""
+        super().__init__("The manual quotation contains invalid fields.")
+        self.errors = errors
+
+
+def _validate_manual_values(values: dict) -> dict:
+    # Check user-supplied fields before making any network request or storage write.
+    errors = {}
+    raw_isin = values.get("isin", "")
+    isin = raw_isin.strip().upper() if isinstance(raw_isin, str) else ""
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+        errors["isin"] = "Enter a complete 12-character ISIN."
+    raw_bank = values.get("bank_name", "")
+    bank_name = raw_bank.strip() if isinstance(raw_bank, str) else ""
+    if not bank_name:
+        errors["bank_name"] = "Bank name must not be empty."
+    try:
+        price = parse_money(values.get("purchase_price", ""))
+        if price <= 0:
+            raise ValueError("Purchase price must be positive.")
+    except ValueError as error:
+        errors["purchase_price"] = str(error)
+    try:
+        raw_date = values.get("quote_date", "")
+        if not isinstance(raw_date, str):
+            raise ValueError("Enter a valid date in YYYY-MM-DD format.")
+        quote_date = parse_date(raw_date).isoformat()
+    except ValueError as error:
+        errors["quote_date"] = str(error)
+    if errors:
+        raise ManualOfferValidationError(errors)
+    return {"isin": isin, "bank_name": bank_name, "purchase_price": str(price), "quote_date": quote_date}
+
+
+def _load_manual_issue(nbu_client: NbuClient, isin: str) -> dict:
+    # Fetch and validate the complete NBU calendar independently of the portfolio.
+    try:
+        imported = validate_imported_issue(nbu_client.lookup(isin))
+    except NbuError as error:
+        raise ManualOfferValidationError({"isin": str(error)}) from error
+    except IssueValidationError as error:
+        raise ManualOfferValidationError({"nbu": "; ".join(error.errors.values())}) from error
+    issue = imported["issue"]
+    if issue["isin"] != isin:
+        raise ManualOfferValidationError({"isin": "NBU returned a different ISIN."})
+
+    # Store all source events, including historical and zero coupons, for later calculations.
+    calendar = [
+        {"kind": event["kind"], "payment_date": event["planned_date"], "amount": event["amount"]}
+        for event in imported["payments"]
+    ]
+    return {
+        **issue,
+        "calendar": calendar, "calendar_complete": True, "calendar_error": None, "nominal_rate_error": None,
+    }
+
+
+def create_manual_offer(database: Database, nbu_client: NbuClient, values: dict) -> dict:
+    """Validate values, load the NBU issue and calendar, and save a manual quotation through database.
+
+    Require ISIN, bank_name, purchase_price and quote_date strings. Return the saved quotation;
+    validation and NBU failures raise ManualOfferValidationError with field-specific messages.
+    Storage errors propagate without changing portfolio records.
+    """
+
+    # Validate the requested fields before loading a fresh, independently checked NBU issue.
+    fields = _validate_manual_values(values)
+    offer = {**_load_manual_issue(nbu_client, fields["isin"]), **fields}
+
+    # Save the completed quotation without touching the portfolio.
+    return database.add_manual_bank_offer(offer)
+
+
+def update_manual_offer(database: Database, nbu_client: NbuClient, offer_id: int, values: dict) -> dict | None:
+    """Update manual offer_id from values and return it, or None if the manual quotation does not exist.
+
+    Reuse saved NBU data when ISIN is unchanged; otherwise fetch and validate the new issue before writing.
+    Reject invalid input, failed lookups and concurrent changes without overwriting the existing quotation.
+    """
+
+    # Find the original manual quotation and validate all user-supplied fields.
+    existing = database.get_manual_bank_offer(offer_id)
+    if existing is None:
+        return None
+    fields = _validate_manual_values(values)
+
+    # Reload source data only for a different ISIN and keep the original quote on any lookup failure.
+    source = existing if fields["isin"] == existing["isin"] else _load_manual_issue(nbu_client, fields["isin"])
+    updated = {**source, **fields}
+
+    # Recheck the original under the write lock to avoid overwriting a concurrent edit or deletion.
+    with database.transaction():
+        current = database.get_manual_bank_offer(offer_id)
+        if current != existing:
+            raise ManualOfferValidationError({"form": "The quotation changed. Reload it and retry."})
+        return database.update_manual_bank_offer(offer_id, updated)
+
+
+def delete_manual_offer(database: Database, offer_id: int) -> bool:
+    """Delete the manual quotation with offer_id and return whether it existed."""
+    return database.delete_manual_bank_offer(offer_id)
 
 
 def _nominal_rate(offer: dict, result: dict | None) -> dict:
@@ -152,3 +262,19 @@ def prepare_offer_rows(snapshot: dict | None, currency: str = "UAH", *, today: d
     # Calculate each row on its own quotation date and keep the catalogue's deterministic initial order.
     ordered = sorted(offers, key=lambda offer: (offer["maturity_date"], offer["isin"]))
     return [_prepare_offer(offer, today) for offer in ordered]
+
+
+def prepare_saved_offer_rows(database: Database, currency: str = "UAH", *, today: date | None = None) -> list[dict]:
+    """Calculate saved bank quotations for currency using database and the optional local today date.
+
+    Return rows with their bank, provider and calendar source, retaining each quotation's own date and calendar.
+    Use UAH for unsupported currencies and perform no network requests or storage writes.
+    """
+
+    # Read all sources together, retaining the authoritative bank and source identity of each saved row.
+    offers = database.list_bank_offers()
+    for offer in offers:
+        offer["calendar_source"] = "НБУ" if offer["provider_key"] == "manual" else offer["bank_name"]
+
+    # Reuse the existing filtering, ordering and per-quotation financial calculations.
+    return prepare_offer_rows({"offers": offers}, currency, today=today)

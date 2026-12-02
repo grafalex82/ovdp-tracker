@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ovdp_tracker.offers import prepare_offer_rows
+from ovdp_tracker.offers import prepare_offer_rows, prepare_saved_offer_rows
 from ovdp_tracker.privatbank import parse_offers
 
 
@@ -26,6 +26,46 @@ def offer_snapshot():
         "provider_key": "privatbank", "bank_name": "ПриватБанк", "fetched_at": "2026-11-13T15:30:00Z",
         "nbu_warning": None, "offers": offers,
     }
+
+
+def test_saved_offers_calculate_independently_for_each_bank(database, offer_snapshot):
+    # Save an automatic quotation and two manual quotations of the same ISIN with different terms.
+    automatic = deepcopy(offer_snapshot["offers"][0])
+    database.replace_bank_offer_snapshot({**offer_snapshot, "offers": [automatic]})
+    manual = database.add_manual_bank_offer({
+        **automatic, "bank_name": "Банк А", "purchase_price": "1031.38", "calendar_complete": True,
+    })
+    alternate_calendar = deepcopy(automatic["calendar"])
+    alternate_calendar[0]["amount"] = "60.00"
+    second = database.add_manual_bank_offer({
+        **automatic, "bank_name": "Банк Б", "purchase_price": "1000.00", "quote_date": "2026-11-17",
+        "calendar": alternate_calendar, "calendar_complete": True,
+    })
+    before = database.list_bank_offers()
+
+    # Calculate each source with its own price, date and source calendar, without mutating storage.
+    rows = prepare_saved_offer_rows(database, "UAH", today=date(2026, 11, 16))
+    assert len(rows) == 3 and {row["isin"] for row in rows} == {automatic["isin"]}
+    rows_by_bank = {row["bank_name"]: row for row in rows}
+    assert rows_by_bank["ПриватБанк"]["calendar_source"] == "ПриватБанк"
+    assert rows_by_bank["Банк А"]["calendar_source"] == rows_by_bank["Банк Б"]["calendar_source"] == "НБУ"
+    assert rows_by_bank["Банк А"]["id"] == manual["id"] and rows_by_bank["Банк Б"]["id"] == second["id"]
+    assert rows_by_bank["Банк А"]["xirr"]["rate"] == pytest.approx(0.13555872, abs=0.000001)
+    assert f'{rows_by_bank["Банк А"]["xirr"]["rate"] * 100:.2f}' == "13.56"
+    assert rows_by_bank["Банк А"]["total_income"] == Decimal("47.02")
+    assert rows_by_bank["Банк Б"]["flows"][0] == {"date": "2026-11-17", "amount": Decimal("-1000.00")}
+    assert rows_by_bank["Банк Б"]["next_coupon"]["amount"] == "60.00"
+    assert rows_by_bank["Банк Б"]["xirr"]["rate"] != rows_by_bank["Банк А"]["xirr"]["rate"]
+    assert database.list_bank_offers() == before
+    assert prepare_saved_offer_rows(database, "USD", today=date(2026, 11, 16)) == []
+
+
+def test_saved_manual_offer_calculates_without_bank_snapshot(database, offer_snapshot):
+    # A manual quotation remains independently calculable without any automatic snapshot.
+    offer = database.add_manual_bank_offer({**offer_snapshot["offers"][0], "bank_name": "Банк А"})
+    rows = prepare_saved_offer_rows(database, today=date(2026, 11, 16))
+    assert len(rows) == 1 and rows[0]["id"] == offer["id"]
+    assert rows[0]["xirr"]["rate"] == pytest.approx(0.13555872, abs=0.000001)
 
 
 @pytest.mark.parametrize(("index", "days", "coupon", "rate", "display"), [
