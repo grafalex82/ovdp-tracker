@@ -12,7 +12,7 @@ from itsdangerous import BadSignature
 from .analytics import (calculate_allocations, get_portfolio_returns, get_position_returns, get_purchase_cash_flows,
                         maturity_distribution, monthly_payment_totals, simple_annual_return, summarize_balances,
                         summarize_operations, summarize_receipts, xirr)
-from .db import Database, DatabaseError
+from .db import DataIntegrityError, Database, DatabaseError
 from .issues import edit_issue as save_issue_correction
 from .money import operation_amount, parse_money
 from .messages import user_message
@@ -20,7 +20,8 @@ from .payments import PaymentValidationError, confirm_payment, delete_payment as
 from .payments import edit_payment as save_payment_correction
 from .portfolio import get_lot_details, get_position_details, list_payment_events, list_positions
 from .nbu import NbuError, NbuNotFound
-from .offers import OfferRefreshError, prepare_offer_rows, refresh_offers
+from .offers import (ManualOfferValidationError, OfferRefreshError, create_manual_offer, delete_manual_offer,
+                     prepare_manual_offer, prepare_saved_offer_rows, refresh_offers, update_manual_offer)
 from .privatbank import BANK_NAME, PROVIDER_KEY
 from .quantity import MAX_BOND_QUANTITY
 from .sales import SaleValidationError, check_history, create_sale, validate_sale
@@ -92,15 +93,16 @@ def describe_offer_reason(message: str) -> str:
 def render_bank_offers(database: Database, currency: str, error: str = "", status: int = 200):
     """Render the saved bank catalogue for currency, retaining source dates and any refresh error."""
 
-    # Read only the independent snapshot and report storage failures at the HTTP boundary.
+    # Read source metadata and quotations, reporting storage failures at the HTTP boundary.
     try:
         snapshot = database.get_bank_offer_snapshot(PROVIDER_KEY)
+        rows = prepare_saved_offer_rows(database, currency)
     except DatabaseError:
         current_app.logger.exception("Could not read bank offers.")
-        snapshot, error, status = None, "Не удалось прочитать сохранённые предложения. Повторите попытку.", 503
+        snapshot, rows, status = None, [], 503
+        error = "Не удалось прочитать сохранённые предложения. Повторите попытку."
 
     # Derive every displayed value from the selected saved rows without consulting a network client.
-    rows = prepare_offer_rows(snapshot, currency)
     quote_dates = sorted({row["quote_date"] for row in rows})
     return render_template(
         "offers.html", snapshot=snapshot, rows=rows, currency=currency, currencies=CURRENCIES,
@@ -137,6 +139,113 @@ def refresh_bank_offers(database: Database):
 
     # Open the committed snapshot through GET so a reload does not repeat the network update.
     return redirect(url_for("purchases.bank_offers", currency=currency, refreshed="1"))
+
+
+@purchase_pages.route("/offers/new", methods=["GET", "POST"])
+@purchase_pages.route("/offers/<int:offer_id>/edit", methods=["GET", "POST"])
+@with_database
+def manual_offer_form(database: Database, offer_id: int | None = None):
+    """Create or edit a manual quotation, preserving entered values and displaying verified NBU data."""
+
+    # Select the saved manual quotation or initialize a new form with today's local date.
+    saved = database.get_manual_bank_offer(offer_id) if offer_id is not None else None
+    if offer_id is not None and saved is None:
+        abort(404)
+    values = saved.copy() if saved else {"isin": "", "bank_name": "", "purchase_price": "",
+                                         "quote_date": date.today().isoformat()}
+    preview, errors, status = saved, {}, 200
+
+    # Load a read-only preview or save validated values without trusting submitted source data.
+    if request.method == "POST":
+        values = {field: request.form.get(field, "") for field in ("isin", "bank_name", "purchase_price", "quote_date")}
+        try:
+            if request.form.get("action") == "preview":
+                preview = prepare_manual_offer(current_app.extensions["nbu"], values)
+            else:
+                if saved is None:
+                    result = create_manual_offer(database, current_app.extensions["nbu"], values)
+                else:
+                    result = update_manual_offer(database, current_app.extensions["nbu"], offer_id, values)
+                    if result is None:
+                        abort(404)
+                return redirect(url_for("purchases.bank_offers", currency=result["currency"], saved="1"))
+        except ManualOfferValidationError as exception:
+            errors = {key: "; ".join(describe_offer_reason(part) for part in message.split("; "))
+                      for key, message in exception.errors.items()}
+            if exception.errors.get("isin") == "Could not load the NBU directory. Retry or choose manual entry.":
+                errors["isin"] = "Не удалось загрузить справочник НБУ. Повторите попытку."
+            preview, status = None, 400
+        except DataIntegrityError:
+            matches = [row for row in database.list_bank_offers() if row["provider_key"] == "manual"
+                       and row["bank_name"].strip().casefold() == values["bank_name"].strip().casefold()
+                       and row["isin"] == values["isin"].strip().upper() and row["id"] != offer_id]
+            errors["form"] = "Котировка этого банка и ISIN уже существует. Исправьте существующую котировку."
+            preview, status = None, 409
+            if matches:
+                errors["duplicate_id"] = matches[0]["id"]
+        except DatabaseError:
+            current_app.logger.exception("Could not save manual offer.")
+            errors["form"] = "Не удалось сохранить котировку. Повторите попытку."
+            preview, status = None, 503
+
+    # Render the submitted values on errors so the user can correct or retry them.
+    return render_template("manual_offer_form.html", values=values, preview=preview, errors=errors,
+                           offer_id=offer_id), status
+
+
+@purchase_pages.route("/offers/<int:offer_id>/delete", methods=["GET", "POST"])
+@with_database
+def remove_manual_offer(database: Database, offer_id: int):
+    """Confirm and remove one manual quotation without affecting other saved data."""
+
+    # Refuse missing or automatic quotations and retain the row's currency for the return link.
+    offer = database.get_manual_bank_offer(offer_id)
+    if offer is None:
+        abort(404)
+    error = ""
+
+    # Delete only after explicit confirmation, preserving the record on storage failure.
+    if request.method == "POST":
+        if request.form.get("confirm") != "delete":
+            error = "Подтвердите удаление котировки."
+        else:
+            try:
+                delete_manual_offer(database, offer_id)
+                return redirect(url_for("purchases.bank_offers", currency=offer["currency"], deleted="1"))
+            except DatabaseError:
+                current_app.logger.exception("Could not delete manual offer.")
+                error = "Не удалось удалить котировку. Повторите попытку."
+
+    # Show a confirmation page that works without JavaScript.
+    return render_template("confirm_offers.html", offer=offer, currency=offer["currency"], error=error), (
+        400 if error else 200
+    )
+
+
+@purchase_pages.route("/offers/clear", methods=["GET", "POST"])
+@with_database
+def clear_offers(database: Database):
+    """Confirm and clear every bank quotation and source snapshot without changing the portfolio."""
+
+    # Keep the current display currency for the return link, without limiting the scope of deletion.
+    currency = request.values.get("currency", "UAH")
+    currency = currency if currency in CURRENCIES else "UAH"
+    error = ""
+
+    # Require confirmation before atomically clearing all currencies and sources.
+    if request.method == "POST":
+        if request.form.get("confirm") != "clear":
+            error = "Подтвердите очистку всех котировок."
+        else:
+            try:
+                database.clear_bank_offers()
+                return redirect(url_for("purchases.bank_offers", currency=currency, cleared="1"))
+            except DatabaseError:
+                current_app.logger.exception("Could not clear bank offers.")
+                error = "Не удалось очистить котировки. Повторите попытку."
+
+    # Explain the full scope and provide a cancel link without modifying data.
+    return render_template("confirm_offers.html", offer=None, currency=currency, error=error), 400 if error else 200
 
 
 @purchase_pages.app_template_filter("portfolio_share")

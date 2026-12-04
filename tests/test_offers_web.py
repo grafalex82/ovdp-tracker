@@ -155,7 +155,7 @@ def test_unreadable_snapshot_returns_storage_error(app, offer_sources, monkeypat
     offer_sources[1].lookup_many.assert_not_called()
 
 
-def test_default_table_has_seven_columns_with_income_and_independent_rates(app, database, offer_snapshot):
+def test_default_table_shows_banks_income_and_independent_rates(app, database, offer_snapshot):
     # Supply a separate nominal rate for the second example without changing its bank calendar or yield.
     offer_snapshot["offers"][1]["nominal_rate"] = "17.10"
     database.replace_bank_offer_snapshot(offer_snapshot)
@@ -164,8 +164,9 @@ def test_default_table_has_seven_columns_with_income_and_independent_rates(app, 
     rows = re.findall(r"<tr>(.*?)</tr>", table, re.DOTALL)
 
     # Retain exact purchase prices, maturity dates and the independently calculated rates.
-    assert table.count('<th scope="col">') == 7
-    assert len(rows) == 3 and all(row.count("<td") == 7 for row in rows[1:])
+    assert table.count('<th scope="col">') == 9
+    assert len(rows) == 3 and all(row.count("<td") == 9 for row in rows[1:])
+    assert '<th scope="col">Банк</th>' in table
     assert '<th scope="col">Общий доход</th>' in table
     assert "UA4000238976" in rows[1] and "UA4000237424" in rows[2]
     assert "1031,38 UAH" in rows[1] and "1023,66" not in html

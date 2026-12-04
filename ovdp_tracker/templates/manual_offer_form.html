@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% set action_label = 'Исправить котировку' if offer_id is not none else 'Добавить котировку' %}
+{% set breadcrumbs = [('Предложения банков', url_for('purchases.bank_offers')), (action_label, none)] %}
+{% block title %}{{ action_label }} — ОВДП Трекер{% endblock %}
+{% block content %}
+      <h1>{{ action_label }}</h1>
+      <p class="hint">Параметры выпуска и календарь загружаются из НБУ и не редактируются вручную.</p>
+      {% if errors.get('form') %}<p class="error" role="alert">{{ errors.form }}
+        {% if errors.get('duplicate_id') %}<a href="{{ url_for('purchases.manual_offer_form',
+          offer_id=errors.duplicate_id) }}">Открыть котировку</a>{% endif %}</p>{% endif %}
+      {% if errors.get('nbu') %}<p class="error" role="alert">{{ errors.nbu }}</p>{% endif %}
+      <form method="post" class="purchase-form" data-unsaved-form data-unsaved-error="{{ 'true' if errors else 'false' }}"
+            novalidate>
+        {% include 'unsaved_baseline.html' %}
+        <div class="form-panel">
+          {% for field, label, type in [('isin', 'ISIN', 'text'), ('bank_name', 'Банк', 'text'),
+                                         ('purchase_price', 'Цена покупки одной облигации', 'text'),
+                                         ('quote_date', 'Дата котировки', 'date')] %}
+          <label class="field">{{ label }}
+            <input name="{{ field }}" type="{{ type }}" value="{{ values.get(field, '') }}" required
+              {% if field == 'purchase_price' %}inputmode="decimal"{% endif %}
+              {% if errors.get(field) %}aria-invalid="true" aria-describedby="{{ field }}-error"{% endif %}>
+            {% if errors.get(field) %}<span id="{{ field }}-error" class="error" role="alert">
+              {{ errors[field] }}</span>{% endif %}
+          </label>
+          {% endfor %}
+        </div>
+        <div class="form-actions">
+          <button type="submit" name="action" value="preview">Загрузить данные НБУ</button>
+          <button type="submit" name="action" value="save" class="primary">Сохранить</button>
+          <a href="{{ url_for('purchases.bank_offers') }}">Отмена</a>
+        </div>
+      </form>
+      {% if preview %}
+      <h2>Данные НБУ · {{ preview.isin }}</h2>
+      <p class="hint">Данные доступны только для просмотра. При сохранении новой котировки они загружаются повторно.</p>
+      <dl class="purchase-fields">
+        <div><dt>Валюта</dt><dd>{{ preview.currency }}</dd></div>
+        <div><dt>Номинал</dt><dd>{{ preview.nominal|money }} {{ preview.currency }}</dd></div>
+        <div><dt>Погашение</dt><dd>{{ preview.maturity_date }}</dd></div>
+        <div><dt>Номинальная ставка</dt><dd>{{ preview.nominal_rate|quoted_rate }}</dd></div>
+      </dl>
+      <table><caption>Календарь выплат НБУ на одну облигацию</caption>
+        <thead><tr><th scope="col">Дата</th><th scope="col">Выплата</th><th scope="col">Сумма</th></tr></thead>
+        <tbody>{% for event in preview.calendar %}
+          <tr><td>{{ event.payment_date }}</td><td>{{ 'Купон' if event.kind == 'coupon' else 'Погашение' }}</td>
+            <td>{{ event.amount|money }} {{ preview.currency }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% endif %}
+{% endblock %}

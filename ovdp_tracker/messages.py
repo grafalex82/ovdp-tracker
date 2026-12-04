@@ -3,6 +3,10 @@
 from .quantity import MAX_BOND_QUANTITY
 
 _MESSAGES = {
+    "Bank name must not be empty.": "Укажите название банка.",
+    "Purchase price must be positive.": "Цена покупки должна быть больше нуля.",
+    "NBU returned a different ISIN.": "НБУ вернул данные другого ISIN.",
+    "The quotation changed. Reload it and retry.": "Котировка изменилась. Обновите страницу и повторите попытку.",
     "Refresh bank offers to calculate income from today.":
         "Актуализируйте предложения для расчёта дохода с сегодняшней даты.",
     "Could not load public Privat24 offers. Retry later.": "Приват24 недоступен. Повторите попытку позже.",

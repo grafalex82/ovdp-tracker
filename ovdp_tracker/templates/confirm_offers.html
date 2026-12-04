@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% set action_label = 'Удалить котировку' if offer else 'Очистить все котировки' %}
+{% set breadcrumbs = [('Предложения банков', url_for('purchases.bank_offers', currency=currency)), (action_label, none)] %}
+{% block title %}{{ action_label }} — ОВДП Трекер{% endblock %}
+{% block content %}
+      <h1>{{ action_label }}?</h1>
+      {% if offer %}
+      <p>Будет удалена ручная котировка {{ offer.isin }} банка {{ offer.bank_name }}.</p>
+      {% else %}
+      <p>Будут удалены все ручные и автоматические котировки всех банков и валют, а также время загрузки ПриватБанка.</p>
+      {% endif %}
+      <p>Покупки, портфель и выплаты не изменятся.</p>
+      {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+      <form method="post" class="form-actions">
+        <input type="hidden" name="currency" value="{{ currency }}">
+        <button type="submit" name="confirm" value="{{ 'delete' if offer else 'clear' }}" class="danger">
+          {{ action_label }}</button>
+        <a href="{{ url_for('purchases.bank_offers', currency=currency) }}">Отмена</a>
+      </form>
+{% endblock %}

@@ -14,7 +14,9 @@
         <p class="site-name"><span class="site-logo" aria-hidden="true">О</span>ОВДП Трекер</p>
         <nav aria-label="Основные разделы" class="section-nav">
           {% if request.endpoint in ['purchases.payment_list', 'purchases.statistics',
-                                    'purchases.bank_offers', 'purchases.refresh_bank_offers'] %}
+                                    'purchases.bank_offers', 'purchases.refresh_bank_offers',
+                                    'purchases.manual_offer_form', 'purchases.remove_manual_offer',
+                                    'purchases.clear_offers'] %}
           <a href="{{ url_for('index') }}">Портфель</a>
           {% elif request.endpoint == 'index' %}
           <span aria-current="page">Портфель</span>
@@ -31,7 +33,9 @@
           {% else %}
           <a href="{{ url_for('purchases.statistics') }}">Статистика</a>
           {% endif %}
-          {% if request.endpoint in ['purchases.bank_offers', 'purchases.refresh_bank_offers'] %}
+          {% if request.endpoint in ['purchases.bank_offers', 'purchases.refresh_bank_offers',
+                                     'purchases.manual_offer_form', 'purchases.remove_manual_offer',
+                                     'purchases.clear_offers'] %}
           <span aria-current="page">Предложения банков</span>
           {% else %}
           <a href="{{ url_for('purchases.bank_offers') }}">Предложения банков</a>

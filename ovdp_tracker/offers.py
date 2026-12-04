@@ -80,6 +80,18 @@ def _load_manual_issue(nbu_client: NbuClient, isin: str) -> dict:
     }
 
 
+def prepare_manual_offer(nbu_client: NbuClient, values: dict) -> dict:
+    """Validate quotation values and return them with freshly loaded, validated NBU issue data.
+
+    Require ISIN, bank_name, purchase_price and quote_date strings; validation and NBU failures
+    raise ManualOfferValidationError with field-specific messages. Do not save the quotation.
+    """
+
+    # Validate the requested fields before fetching a fresh, independently checked NBU issue.
+    fields = _validate_manual_values(values)
+    return {**_load_manual_issue(nbu_client, fields["isin"]), **fields}
+
+
 def create_manual_offer(database: Database, nbu_client: NbuClient, values: dict) -> dict:
     """Validate values, load the NBU issue and calendar, and save a manual quotation through database.
 
@@ -88,12 +100,8 @@ def create_manual_offer(database: Database, nbu_client: NbuClient, values: dict)
     Storage errors propagate without changing portfolio records.
     """
 
-    # Validate the requested fields before loading a fresh, independently checked NBU issue.
-    fields = _validate_manual_values(values)
-    offer = {**_load_manual_issue(nbu_client, fields["isin"]), **fields}
-
-    # Save the completed quotation without touching the portfolio.
-    return database.add_manual_bank_offer(offer)
+    # Load the source again on saving so submitted preview fields cannot override NBU data.
+    return database.add_manual_bank_offer(prepare_manual_offer(nbu_client, values))
 
 
 def update_manual_offer(database: Database, nbu_client: NbuClient, offer_id: int, values: dict) -> dict | None:

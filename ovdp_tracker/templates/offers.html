@@ -7,10 +7,17 @@
 {% endblock %}
 {% block content %}
       <div class="page-heading">
-        <div><h1>Предложения банков</h1><p class="subtitle">{{ bank_name }} · доступные для покупки ОВДП</p></div>
+        <div><h1>Предложения банков</h1><p class="subtitle">Доступные для покупки ОВДП</p></div>
         <form method="post" action="{{ url_for('purchases.refresh_bank_offers') }}">
           <input type="hidden" name="currency" value="{{ currency }}">
-          <button type="submit" class="primary">Актуализировать</button>
+          <button type="submit" class="primary">Актуализировать ПриватБанк</button>
+        </form>
+      </div>
+      <div class="form-actions">
+        <a href="{{ url_for('purchases.manual_offer_form') }}">Добавить котировку</a>
+        <form method="get" action="{{ url_for('purchases.clear_offers') }}">
+          <input type="hidden" name="currency" value="{{ currency }}">
+          <button type="submit">Очистить все котировки</button>
         </form>
       </div>
       <form method="get" action="{{ url_for('purchases.bank_offers') }}" class="payment-filters">
@@ -26,9 +33,12 @@
       {% if error %}<p class="error" role="alert">{{ error }}</p>
       {% elif request.args.get('refreshed') == '1' %}
       <p class="success" role="status">Предложения актуализированы.</p>
+      {% elif request.args.get('saved') == '1' %}<p class="success" role="status">Котировка сохранена.</p>
+      {% elif request.args.get('deleted') == '1' %}<p class="success" role="status">Котировка удалена.</p>
+      {% elif request.args.get('cleared') == '1' %}<p class="success" role="status">Все котировки очищены.</p>
       {% endif %}
       {% if snapshot is none %}
-      <p>Котировки ещё не загружены. Нажмите «Актуализировать» для загрузки предложений всех валют.</p>
+      <p>Котировки ещё не загружены для ПриватБанка. Нажмите «Актуализировать ПриватБанк» для загрузки всех валют.</p>
       {% else %}
       <p class="hint">Успешная загрузка (UTC):
         <time datetime="{{ snapshot.fetched_at }}">{{ snapshot.fetched_at }}</time>.
@@ -38,44 +48,49 @@
       {% if snapshot.nbu_warning %}
       <p class="error" role="status">{{ snapshot.nbu_warning|offer_reason }} Цены и календарь банка сохранены.</p>
       {% endif %}
+      {% endif %}
       {% if rows %}
-      <div class="table-scroll" role="region" aria-label="Предложения {{ bank_name }} в {{ currency }}" tabindex="0">
+      <div class="table-scroll" role="region" aria-label="Предложения банков в {{ currency }}" tabindex="0">
         <table class="offers-table">
-          <caption>{{ bank_name }} · {{ currency }} · суммы на одну облигацию, ставки в % годовых</caption>
+          <caption>Предложения банков · {{ currency }} · суммы на одну облигацию, ставки в % годовых</caption>
           <thead><tr>
-            <th scope="col">ISIN</th><th scope="col">Погашение</th>
+            <th scope="col">ISIN</th><th scope="col">Банк</th><th scope="col">Погашение</th>
             <th scope="col">Ближайший купон</th><th scope="col">Цена покупки</th><th scope="col">Общий доход</th>
-            <th scope="col">Номинальная ставка НБУ</th><th scope="col">XIRR</th>
+            <th scope="col">Номинальная ставка НБУ</th><th scope="col">XIRR</th><th scope="col">Действия</th>
           </tr></thead>
           <tbody>
             {% for row in rows %}
             <tr>
-              <td>{{ row.isin }}</td><td>{{ row.maturity_date }}</td>
+              <td>{{ row.isin }}</td><td>{{ row.bank_name }}<small>Календарь: {{ row.calendar_source }}</small></td>
+              <td>{{ row.maturity_date }}</td>
               <td>{% if row.calendar_error %}Недоступен: {{ row.calendar_error|offer_reason }}
                 {% elif row.next_coupon is not none %}{{ row.next_coupon.amount|money }} {{ currency }}
                 <small>{{ row.next_coupon.payment_date }}</small>
                 {% else %}Нет будущих купонов{% endif %}</td>
               <td class="number">{{ row.purchase_price|money }} {{ currency }}
-                {% if quote_dates|length > 1 %}<small>Котировка: {{ row.quote_date }}</small>{% endif %}</td>
+                <small>Котировка: {{ row.quote_date }}</small></td>
               <td class="number">{% if row.total_income is not none %}{{ row.total_income|money }} {{ currency }}
                 {% else %}Недоступен: {{ row.total_income_error|offer_reason }}{% endif %}</td>
               <td class="number">{% if row.nominal_rate is not none %}{{ row.nominal_rate|quoted_rate }}
                 {% else %}Недоступна: {{ row.nominal_rate_error|offer_reason }}{% endif %}</td>
               <td class="number">{% if row.calendar_error %}Не определена: {{ row.calendar_error|offer_reason }}
                 {% else %}{{ rate(row.xirr) }}{% endif %}</td>
+              <td>{% if row.provider_key == 'manual' %}
+                <a href="{{ url_for('purchases.manual_offer_form', offer_id=row.id) }}">Исправить</a>
+                <a href="{{ url_for('purchases.remove_manual_offer', offer_id=row.id) }}">Удалить</a>
+                {% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
       {% else %}
-      <p>Нет доступных предложений в {{ currency }}. Выберите другую валюту или актуализируйте каталог.</p>
-      {% endif %}
+      {% if snapshot is not none %}<p>Нет доступных предложений в {{ currency }}. Выберите другую валюту или добавьте котировку.</p>{% endif %}
       {% endif %}
       <p class="hint">XIRR рассчитана от даты котировки, а не от сегодняшнего дня.
-        Ближайший купон — собственная сумма следующей выплаты из календаря Приват24 на одну бумагу.</p>
+        Ближайший купон — сумма следующей выплаты из указанного календаря на одну бумагу.</p>
       <p class="hint">Номинальная ставка НБУ — справочная ставка выпуска.
-        XIRR — ожидаемая годовая доходность до погашения по полной цене покупки и календарю Приват24,
+        XIRR — ожидаемая годовая доходность до погашения по полной цене покупки и календарю строки,
         без отдельных комиссий. НКД повторно не добавляется.</p>
       <p class="hint">Общий доход на одну облигацию — сумма купонов с сегодняшней даты включительно
         плюс номинал из суммы погашения минус цена покупки. Отдельные комиссии не включены.</p>
