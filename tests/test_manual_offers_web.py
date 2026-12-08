@@ -1,6 +1,8 @@
 """Exercise manual bank quotation forms and catalogue actions through HTTP."""
 
 from datetime import date
+from html import unescape
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -120,12 +122,35 @@ def test_common_table_shows_sources_dates_and_filters(app, database, nbu_client,
 
     # Show separate bank rows, dates and calendar sources while filtering out other currencies.
     html = client.get("/offers?currency=UAH").get_data(as_text=True)
-    assert html.count("UA4000238976") == 2 and "Банк А" in html and "ПриватБанк" in html
+    assert html.count("<td>UA4000238976</td>") == 2 and "Банк А" in html and "ПриватБанк" in html
     assert "Календарь: НБУ" in html and "Календарь: ПриватБанк" in html
     assert "Котировка: 2026-11-16" in html and "Котировка: 2026-11-17" in html
     assert "Другой банк" not in html
     html_usd = client.get("/offers?currency=USD").get_data(as_text=True)
     assert "Другой банк" in html_usd and "Банк А" not in html_usd
+
+
+def test_purchase_links_prefill_each_quotation(app, database, nbu_client, form_values):
+    # Save two quotations for the same issue with different banks, dates and prices.
+    client = app.test_client()
+    client.post("/offers/new", data=form_values)
+    manual = database.list_bank_offers()[0]
+    automatic = {**manual, "bank_name": "ПриватБанк", "quote_date": "2026-11-17", "purchase_price": "1000.00"}
+    database.replace_bank_offer_snapshot({
+        "provider_key": "privatbank", "bank_name": "ПриватБанк", "fetched_at": "2026-11-13T12:00:00Z",
+        "nbu_warning": None, "offers": [automatic],
+    })
+
+    # Follow both links and check that each form contains its own quotation values.
+    html = client.get("/offers").get_data(as_text=True)
+    links = re.findall(r'href="([^"]+)">Купить</a>', html)
+    assert len(links) == 2
+    for link, offer in zip(links, database.list_bank_offers()):
+        form = client.get(unescape(link)).get_data(as_text=True)
+        for field, value in (("isin", offer["isin"]), ("bank_name", offer["bank_name"]),
+                             ("purchase_date", offer["quote_date"]), ("purchase_price", offer["purchase_price"])):
+            assert re.search(rf'name="{field}"[^>]*value="{re.escape(value)}"', form)
+    assert database.list_lots() == []
 
 
 def test_refresh_and_confirmed_clear_preserve_portfolio(app, database, nbu_client, form_values, lot):

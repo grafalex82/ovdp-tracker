@@ -293,6 +293,9 @@ def new_purchase(database: Database):
         "purchase_date": today.isoformat(), "nominal": "1000", "currency": "UAH",
         "issue_mode": "pending", "entry_mode": "nbu", "coupons": [],
     }
+    if request.method == "GET":
+        values.update({field: request.args[field] for field in ("isin", "bank_name", "purchase_date", "purchase_price")
+                       if field in request.args})
     errors = {}
     status = 200
 

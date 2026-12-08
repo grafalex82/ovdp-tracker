@@ -75,7 +75,9 @@
                 {% else %}Недоступна: {{ row.nominal_rate_error|offer_reason }}{% endif %}</td>
               <td class="number">{% if row.calendar_error %}Не определена: {{ row.calendar_error|offer_reason }}
                 {% else %}{{ rate(row.xirr) }}{% endif %}</td>
-              <td>{% if row.provider_key == 'manual' %}
+              <td><a href="{{ url_for('purchases.new_purchase', isin=row.isin, bank_name=row.bank_name,
+                                      purchase_date=row.quote_date, purchase_price=row.purchase_price) }}">Купить</a>
+                {% if row.provider_key == 'manual' %}
                 <a href="{{ url_for('purchases.manual_offer_form', offer_id=row.id) }}">Исправить</a>
                 <a href="{{ url_for('purchases.remove_manual_offer', offer_id=row.id) }}">Удалить</a>
                 {% endif %}</td>

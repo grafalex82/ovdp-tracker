@@ -264,3 +264,4 @@ form.addEventListener("submit", preserveManualDraft);
 restoreManualDraft();
 const [calendar] = initializeCouponEditors();
 updateMode();
+if (isin.value.trim() && mode.value === "pending") loadIssue();
