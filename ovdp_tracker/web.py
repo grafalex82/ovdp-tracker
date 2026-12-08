@@ -539,7 +539,7 @@ def render_portfolio(database: Database, *, closed: bool = False):
         currency=currency, currencies=CURRENCIES, saved=request.args.get("saved") == "1" and not closed,
         deleted=request.args.get("deleted") == "1", issue_saved=request.args.get("issue_saved") == "1",
         returns=get_portfolio_returns(database, currency=currency, today=today),
-        summary=describe_analytics(database, all_lots, today),
+        summary=describe_analytics(database, all_lots, today), balances=summarize_balances(all_lots),
     )
 
 

@@ -108,3 +108,31 @@ def test_position_row_combines_purchases_and_portfolio_keeps_currencies_separate
         assert "12,79%" in html and "13,33%" in html and "400,00 UAH" in html
         assert "500,00 USD" not in html
     assert "500,00 USD" in usd and "400,00 UAH" not in usd
+
+
+def test_portfolio_nominal_uses_current_balances_in_selected_currency(app, database, bank):
+    # Combine different nominal values and exclude a sold portion and a fully redeemed purchase.
+    first = database.add_issue(isin="UA4000000001", nominal="1200.25", currency="UAH", maturity_date="2027-01-01")
+    lot = database.add_lot(issue_id=first["id"], bank_id=bank["id"], purchase_date="2025-01-01",
+                           purchase_price="900", quantity=5)
+    database.add_sale(lot_id=lot["id"], sale_date="2025-07-01", sale_price="1000", quantity=2)
+    second = database.add_issue(isin="UA4000000002", nominal="500", currency="UAH", maturity_date="2025-12-01")
+    database.add_lot(issue_id=second["id"], bank_id=bank["id"], purchase_date="2025-01-01",
+                     purchase_price="400", quantity=2)
+    redeemed = database.add_lot(issue_id=second["id"], bank_id=bank["id"], purchase_date="2025-01-01",
+                                purchase_price="400", quantity=4)
+    redemption = database.add_scheduled_payment(issue_id=second["id"], kind="redemption",
+                                                 planned_date="2025-12-01", amount="500")
+    database.add_actual_payment(lot_id=redeemed["id"], scheduled_payment_id=redemption["id"],
+                                actual_date="2025-12-01", amount="2000")
+    dollar = database.add_issue(isin="UA4000000003", nominal="100", currency="USD", maturity_date="2027-01-01")
+    database.add_lot(issue_id=dollar["id"], bank_id=bank["id"], purchase_date="2025-01-01",
+                     purchase_price="99", quantity=3)
+
+    # Show the exact remaining nominal only on the portfolio page for each selected currency.
+    client = app.test_client()
+    for currency, amount in (("UAH", "4600,75"), ("USD", "300,00"), ("EUR", "0,00")):
+        html = client.get(f"/?currency={currency}").get_data(as_text=True)
+        section = html.split("<h2>Прибыль и доходность</h2>", 1)[1].split("</dl>", 1)[0]
+        assert f"<dt>Размер портфеля · номинал остатка</dt><dd>{amount} {currency}</dd>" in section
+    assert "Размер портфеля · номинал остатка" not in client.get(f'/issues/{first["isin"]}').get_data(as_text=True)

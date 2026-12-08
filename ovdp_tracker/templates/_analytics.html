@@ -10,7 +10,7 @@
   }.get(result.reason, 'расчёт недоступен') }}{%- endif -%}
 {%- endmacro %}
 
-{% macro returns_block(returns, summary, currency, purchase=none) %}
+{% macro returns_block(returns, summary, currency, purchase=none, portfolio_nominal=none) %}
   <h2>Прибыль и доходность</h2>
   {% if purchase is none %}
   <p class="hint">Доходности и ожидаемая прибыль — за весь срок действующих покупок, включая их прежние
@@ -22,6 +22,9 @@
     предварительные из-за выплат, требующих подтверждения{% endif %}.</p>
   {% endif %}
   <dl class="purchase-fields">
+    {% if portfolio_nominal is not none %}
+    <div><dt>Размер портфеля · номинал остатка</dt><dd>{{ portfolio_nominal|money }} {{ currency }}</dd></div>
+    {% endif %}
     <div><dt>Полученная прибыль на сегодня</dt><dd>{{ summary.realized_profit|money }} {{ currency }}</dd></div>
     <div><dt>Прибыль за весь срок{% if summary.status == 'ожидаемые' or purchase is none %} · прогноз{% endif %}</dt>
       <dd>{% if purchase is not none %}{{ purchase.expected_profit|money }} {{ currency }}

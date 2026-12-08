@@ -107,5 +107,5 @@
         {% endif %}
       </section>
       {% endif %}
-      {% if not history %}{{ returns_block(returns, summary, currency) }}{% endif %}
+      {% if not history %}{{ returns_block(returns, summary, currency, portfolio_nominal=balances.nominal) }}{% endif %}
 {% endblock %}
